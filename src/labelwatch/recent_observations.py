@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 from .rfc3339 import parse_utc
+from .social_card import RECENT_CARD_PATH, SITE_URL, render_social_meta
 
 import re as _re
 _NAIVE = _re.compile(r'^\d{4}-\d{2}-\d{2}[T t]\d{2}:\d{2}:\d{2}([.,]\d+)?$', _re.ASCII)
@@ -694,12 +695,15 @@ def _when(value):
     return stamp.strftime('%b %d, %Y at %H:%M') + ' UTC'
 
 
-def page_html(title, body):
+def page_html(title, body, *, social_description=None):
     """Shared shell; the neutral-instruments stylesheet is reused verbatim."""
     nav = ('<nav><a href="/">Overview</a><a href="/#account">Account lookup</a>'
            '<a href="/about">About coverage</a><a href="/api">API &amp; data</a></nav>')
-    return ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>' + _esc(title) + '</title><style>' + _neutral_css() + _LAYOUT + '</style>'
+    social = ''
+    if social_description:
+        social = render_social_meta(title, social_description, canonical=SITE_URL + '/', image_path=RECENT_CARD_PATH)
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>' + _esc(title) + '</title>' + social + '<style>' + _neutral_css() + _LAYOUT + '</style></head>'
             '<body><a class="skip-link" href="#main">Skip to content</a><div class="nz-wrap"><header class="nz-masthead"><span class="nz-family">Neutral Zone</span>'
             '<span class="nz-product">Labelwatch</span>' + nav + '</header><main id="main">' + body + '</main>'
             '<footer class="nz-footer"><p>Labelwatch records observed label application and removal events. '
@@ -839,8 +843,6 @@ def landing_html(view, interval=None, error=None, predecessor=None):
             coverage.append('<p><strong>Day ' + _esc(_epoch_day(cov['observed_days'], window)) + ' of ' + _esc(window)
                             + ' since epoch start (' + _esc(_when(acq['started_at'])) + ').</strong> Warm-up: ' + _esc(_when(cov['warmup']['start'])) + ' to '
                             + _esc(_when(cov['warmup']['end'])) + ' was not observed by this acquisition generation.</p>')
-        else:
-            coverage.append('<p>The full ' + _esc(window) + '-day window lies inside this epoch.</p>')
         if _previous_lost(predecessor):
             bounded = predecessor.get('started_at') and predecessor.get('observed_through')
             coverage.append('<p><strong>Continuity break.</strong> A previous epoch observed part of this window and was then lost; '
@@ -851,9 +853,9 @@ def landing_html(view, interval=None, error=None, predecessor=None):
             coverage.append('<p><strong>' + CONTINUITY_UNKNOWN + '.</strong> No record establishes whether a previous epoch '
                             'observed part of this window. <a href="/previous-epoch">About the previous epoch</a></p>')
         if cov['gaps']:
-            coverage.append('<h3>Collection interruptions</h3><ul>' + ''.join(
+            coverage.append(f'<details><summary>Collection interruptions ({len(cov["gaps"])} recorded)</summary><ul>' + ''.join(
                 '<li>' + _esc(_when(g['start'])) + ' to ' + _esc(_when(g['end'])) + ': ' + _esc(GAP_REASONS.get(g['reason'], GAP_REASONS['unknown'])) + '</li>'
-                for g in cov['gaps']) + '</ul>')
+                for g in cov['gaps']) + '</ul></details>')
             if cov['gap_overflow']:
                 coverage.append('<p>More interruptions were recorded than can be listed; the whole window is disclosed as not established.</p>')
         elif _continuity_unknown(predecessor):
@@ -900,7 +902,10 @@ def landing_html(view, interval=None, error=None, predecessor=None):
     body.insert(1, _account_form(interval))
     body.append(_exports_panel())
     body.append('<p><a href="/about">How coverage works</a> · <a href="/previous-epoch">About the previous epoch</a></p>')
-    return page_html('Labelwatch rolling observatory', ''.join(body))
+    return page_html(
+        'Labelwatch rolling observatory', ''.join(body),
+        social_description='Explore label applications and removals observed across public ATProto labelers over the last 30 days.',
+    )
 
 
 def api_html():

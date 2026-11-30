@@ -6,7 +6,7 @@ Run only on an admitted RecentStore:
 Routes: / (landing), /about, /previous-epoch, /health (operator JSON with source
 DIDs: loopback/operator-only, never routed publicly),
 /lookup (DID or handle -> /account), /account, /exports, /download,
-/instruments/fonts/<file>. Binds 127.0.0.1 only.
+/instruments/social-card-v1.png, /instruments/fonts/<file>. Binds 127.0.0.1 only.
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlsplit, urlencode
 from labelwatch.recent_observations import (Limits, RecentObservations, Refused, account_html, timestamp, iso,
                                             landing_html, about_html, previous_epoch_html, lookup_refusal_html,
                                             refusal_html, api_html, busy)
+from labelwatch.social_card import CARD_FILE, RECENT_CARD_PATH
 
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
@@ -310,6 +311,9 @@ def handler(product, *, resolver=None, status=None):
                         raise Refused("unknown_parameter")
                     code, body = site.health(full=args == {"full": "1"})
                     self.respond(code, body)
+                    return
+                if request.path == RECENT_CARD_PATH and not args:
+                    self.respond_bytes(CARD_FILE.read_bytes(), "image/png")
                     return
                 if request.path.startswith("/instruments/fonts/"):
                     name = request.path.rsplit("/", 1)[1]

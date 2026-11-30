@@ -138,6 +138,12 @@ The previous epochs' archives on NFS are custody only, never restorable into thi
 4. Rollback = re-run the installer with the previous sha. Schema migrations are forward-only (v8 today); an older
    release refuses a newer store rather than corrupting it.
 
+After a public-site release, verify that the homepage emits Open Graph and
+large-card metadata and that the image URL, `/instruments/social-card-v1.png`, returns
+HTTP 200 with `Content-Type: image/png` through the public proxy. Check that
+the homepage keeps the recorded interruption count visible and expands the
+individual intervals on request.
+
 ## Known limitations (accepted)
 
 Export cap ≈ 114 k rows per request; coverage per source starts at establishment; two Ozone instances return

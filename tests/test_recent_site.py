@@ -283,3 +283,23 @@ def test_api_guide_is_public_documentation_even_without_store_status(store):
                      'No subject identities', 'operational health endpoints remain private'):
         assert expected in text
     assert 'href="/api"' in get(h, '/')[2].decode()
+
+
+def test_homepage_social_preview_serves_the_existing_card(store):
+    _, h = site(store)
+    status, _, body = get(h, '/')
+    assert status == 200
+    assert b'property="og:image" content="https://labelwatch.neutral.zone/instruments/social-card-v1.png"' in body
+    assert b'name="twitter:card" content="summary_large_image"' in body
+    assert b'property="og:url" content="https://labelwatch.neutral.zone/"' in body
+    status, headers, card = get(h, '/instruments/social-card-v1.png')
+    assert status == 200 and headers['Content-Type'] == 'image/png'
+    assert card == (PATH.parents[2] / 'src/labelwatch/_instruments/social-card-v1.png').read_bytes()
+
+
+def test_homepage_collapses_interruption_details(store):
+    _, h = site(store)
+    _, _, body = get(h, '/')
+    summary = b'<details><summary>Collection interruptions (1 recorded)</summary>'
+    assert summary in body
+    assert b'A source was unavailable during this interval.' in body.split(summary, 1)[1].split(b'</details>', 1)[0]
