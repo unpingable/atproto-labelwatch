@@ -182,9 +182,32 @@ therefore only adds a catch-up run after downtime.
 
 ## Public routing of the product (127.0.0.1:8431)
 
-Route publicly only `/`, `/about`, `/api`, `/previous-epoch`, `/account`, `/exports`,
+Route publicly only `/`, `/labelers`, `/about`, `/api`, `/previous-epoch`, `/account`, `/exports`,
 `/download`, `/lookup` and `/instruments/*`. `/health` carries operator detail
 (refused, unavailable, order-unverified and undated-only source DIDs with
 reasons/evidence, and per-source status) and must stay loopback/operator-only:
 do not route it through Caddy. Every other path answers an explicit refusal.
 The previous epoch's report tree is withdrawn and must not be served.
+
+
+### Labeler directory
+
+`/labelers` lists the saved seed and current collector enrollment. New
+discoveries appear after enrollment, and event expiry leaves identities in
+the roster. Collection status and successful polls describe this collector.
+They do not establish current label state. The directory links DIDs to public
+Bluesky profiles. Profile descriptions and handles are not stored in the roster.
+
+Before replacing an epoch, export the existing identities in the seed format
+and save the resulting file alongside the epoch records. Use a new output
+path and pass the same seed to the next `recent_init.py --roster` and
+`LABELWATCH_RECENT_ROSTER` in the product environment.
+
+```sh
+PYTHONPATH=src:. python tools/segmented_qualification/recent_roster.py \
+  --store "$OLD_STORE" --roster "$OLD_ROSTER" > "$NEW_ROSTER"
+```
+
+The exporter reads the bounded roster. It fails if the combined seed is too
+large for the next collector. Keep the last successful seed for recovery
+when the previous store is unavailable.

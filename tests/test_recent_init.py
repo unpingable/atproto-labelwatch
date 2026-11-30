@@ -156,3 +156,22 @@ def test_dirty_flag_counts_untracked(monkeypatch):
     monkeypatch.setattr(recent_init.subprocess, 'run', run)
     assert recent_init.source_sha() == {'sha': 'abc', 'dirty': True, 'basis': 'git'}
     assert not any('--untracked-files=no' in c for c in calls)
+
+
+def test_exported_roster_seeds_discovered_identity_into_successor(admitted, tmp_path, capsys):
+    from recent_roster import main as export
+
+    prior = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
+    discovered = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb'
+    seed = roster(tmp_path, [prior])
+    root = admitted / 'previous'
+    recent_init.init(root, NOW, roster=seed)
+    RecentStore(root).remember_sources([{'did': discovered}], request_cursor=None, next_cursor=None)
+    assert export(['--store', str(root), '--roster', str(seed)]) == 0
+    carry = tmp_path / 'carry.json'
+    carry.write_text(capsys.readouterr().out)
+    successor = admitted / 'successor'
+    recent_init.init(successor, NOW, roster=carry)
+    assert RecentStore(successor).collector_sources(2048) == [
+        {'did': prior, 'endpoint': None}, {'did': discovered, 'endpoint': None},
+    ]

@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).parents[1] / 'tools/segmented_qualification'))
 from recent_provider import RecentProvider  # noqa: E402
@@ -311,3 +312,51 @@ def test_homepage_explains_merged_unknown_coverage(store):
     _, _, body = get(h, '/')
     assert b'Collection may have continued within an interval marked as uncertain.' in body
     assert b'If the gap log fills, separate gaps can be combined into one uncertain interval.' in body
+
+
+def test_directory_keeps_known_labelers_when_roster_is_unavailable(store, monkeypatch):
+    def unavailable(*args):
+        raise OSError("store unavailable")
+
+    monkeypatch.setattr(type(store), 'collector_source_status', unavailable)
+    _, h = site(store, status=False)
+    status, _, body = get(h, '/labelers?q=did%3Aplc%3Aar7c4by46qjdydhdevvrndac')
+    assert status == 200
+    assert b'did:plc:ar7c4by46qjdydhdevvrndac' in body
+    assert b'Unknown' in body and b'Showing saved identities' in body
+    assert b'href="/labelers"' in get(h, '/')[2]
+
+
+def test_directory_searches_enrollment_without_publishing_operator_details(store):
+    _, h = site(store)
+    status, _, body = get(h, '/labelers?' + urlencode({'q': A, 'sort': 'status'}))
+    assert status == 200
+    assert A.encode() in body and B.encode() not in body
+    assert b'Not started' in body
+    assert b'bootstrap_cursor' not in body
+
+
+def test_directory_picks_up_new_discovery_and_exports_it_for_the_next_epoch(store):
+    from recent_roster import roster_snapshot
+
+    _, h = site(store)
+    did = 'did:plc:discovereddirectorylabeler'
+    path = '/labelers?' + urlencode({'q': did})
+    assert b'0 matching labelers' in get(h, path)[2]
+    store.remember_sources([{'did': did}], request_cursor=None, next_cursor='next')
+    status, _, body = get(h, path)
+    assert status == 200 and ('https://bsky.app/profile/' + did).encode() in body
+    snapshot = roster_snapshot(store, {A})
+    assert snapshot['dids'] == sorted(set(snapshot['dids']))
+    assert {A, did} <= set(snapshot['dids'])
+    assert snapshot['count'] == len(snapshot['dids'])
+
+
+def test_directory_can_sort_by_successful_poll(store):
+    store.accept_page([], source=B, request_cursor=None, next_cursor='7',
+                      observed_at='2026-09-02T12:01:00Z')
+    _, h = site(store)
+    status, _, body = get(h, '/labelers?q=did%3Aplc%3Alabeler&sort=poll')
+    assert status == 200
+    assert body.index(('>' + B + '</a>').encode()) < body.index(('>' + A + '</a>').encode())
+    assert b'Sep 02, 2026 at 12:01 UTC' in body

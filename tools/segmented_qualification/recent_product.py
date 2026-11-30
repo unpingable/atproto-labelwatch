@@ -3,7 +3,7 @@
 
 Run only on an admitted RecentStore:
   PYTHONPATH=src:. python tools/segmented_qualification/recent_product.py --store PATH
-Routes: / (landing), /about, /previous-epoch, /health (operator JSON with source
+Routes: / (landing), /labelers, /about, /previous-epoch, /health (operator JSON with source
 DIDs: loopback/operator-only, never routed publicly),
 /lookup (DID or handle -> /account), /account, /exports, /download,
 /instruments/social-card-v1.png, /instruments/fonts/<file>. Binds 127.0.0.1 only.
@@ -13,7 +13,9 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -23,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlencode
 
+from labelwatch.labeler_directory import SORTS, directory_html
 from labelwatch.recent_observations import (Limits, RecentObservations, Refused, account_html, timestamp, iso,
                                             landing_html, about_html, previous_epoch_html, lookup_refusal_html,
                                             refusal_html, api_html, busy)
@@ -188,7 +191,19 @@ class SiteStatus:
 
 
 def handler(product, *, resolver=None, status=None):
+    from recent_init import load_roster
+    from recent_roster import LEGACY_ROSTER, MAX_SOURCES
+
     site = status or SiteStatus(product)
+    seed = set(load_roster(LEGACY_ROSTER)[0])
+    configured_seed = os.environ.get("LABELWATCH_RECENT_ROSTER")
+    seed_available = True
+    if configured_seed:
+        try:
+            seed.update(load_roster(configured_seed)[0])
+        except (OSError, ValueError):
+            seed_available = False
+
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
@@ -262,6 +277,22 @@ def handler(product, *, resolver=None, status=None):
                 return self.respond(409, lookup_refusal_html("That handle could not be resolved to an account DID."), "text/html")
             return self.redirect("/account?" + urlencode({"did": did, "days": days}))
 
+        def labelers(self, args):
+            query, sort, page = args.get("q", "").strip(), args.get("sort", "did"), args.get("page", "1")
+            if (set(args) - {"q", "sort", "page"} or len(query) > 256 or sort not in SORTS
+                    or not re.fullmatch(r"[1-9][0-9]{0,3}", page)):
+                raise Refused("invalid_directory_request")
+            try:
+                sources = product.provider.store.collector_source_status(MAX_SOURCES)
+                available = True
+            except (AttributeError, OSError, RuntimeError, sqlite3.Error):
+                cached, _ = site.cached_status()
+                cached_rows = cached.get("operator_sources", {}).get("source_status", []) if cached else []
+                sources = [{"did": row["did"]} for row in cached_rows]
+                available = False
+            self.respond(200, directory_html(seed, sources, query, sort, int(page),
+                                              roster_available=available, seed_available=seed_available), "text/html")
+
         def dispatch(self, path, args):
             if path == "/":
                 try:
@@ -320,6 +351,9 @@ def handler(product, *, resolver=None, status=None):
                     if name not in FONT_FILES or args:
                         raise Refused("unknown_route")
                     self.respond_bytes((FONTS / name).read_bytes(), "font/woff2")
+                    return
+                if request.path == "/labelers":
+                    self.labelers(args)
                     return
                 if request.path == "/lookup":
                     self.lookup(args)

@@ -163,6 +163,9 @@ estate overview (`labelwatch.recent-overview.v1`, no subject identities) is
 published by `tools/segmented_qualification/recent_publish.py` for the facts
 API, which serves it only while fresh.
 
+The current site includes a searchable [labeler directory](https://labelwatch.neutral.zone/labelers)
+from its saved roster and ongoing discovery.
+
 The previous epoch ended on 2026-10-06. Its pages, census, labeler and alert
 reports are withdrawn and are not served; accepted incident and qualification
 evidence is preserved separately. The pages take the previous epoch from the

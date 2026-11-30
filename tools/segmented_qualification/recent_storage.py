@@ -605,7 +605,7 @@ class RecentStore(Store):
                 unavailable_since,last_failure_at,last_failure_reason,failures,
                 late_skipped,accepted_rows,cursor_order_unverified,cursor_order_evidence,provider_rejects,
                 undated_skipped>0 AND accepted_rows=0 AS undated_only,endpoint_resolved_at,
-                future_skipped,boot_at AS established_at,rearm_at,rearms,origin,last_request,attempt_start
+                future_skipped,boot_at AS established_at,rearm_at,rearms,origin,last_request,attempt_start,last_observed
                 FROM q_recent_sources ORDER BY did LIMIT ?''',(limit,))]
         finally:c.close()
 

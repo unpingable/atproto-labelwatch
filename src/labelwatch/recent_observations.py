@@ -698,7 +698,7 @@ def _when(value):
 def page_html(title, body, *, social_description=None):
     """Shared shell; the neutral-instruments stylesheet is reused verbatim."""
     nav = ('<nav><a href="/">Overview</a><a href="/#account">Account lookup</a>'
-           '<a href="/about">About coverage</a><a href="/api">API &amp; data</a></nav>')
+           '<a href="/labelers">Labelers</a><a href="/about">About coverage</a><a href="/api">API &amp; data</a></nav>')
     social = ''
     if social_description:
         social = render_social_meta(title, social_description, canonical=SITE_URL + '/', image_path=RECENT_CARD_PATH)
