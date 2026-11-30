@@ -11,15 +11,25 @@ STATUS = {
     'established': 'Established',
     'refused': 'Refused',
 }
-SORTS = {'did': 'DID', 'status': 'Collection status', 'poll': 'Last successful poll'}
+SORTS = {'name': 'Name or handle', 'did': 'DID', 'status': 'Collection status', 'poll': 'Last successful poll'}
 
 
-def directory_html(seed, sources, query, sort, page, *, roster_available, seed_available):
+def directory_html(seed, sources, profiles, query, sort, page, *, roster_available, seed_available):
     roster = {did: {} for did in seed}
     roster.update((row['did'], row) for row in sources)
     needle = query.lstrip('@').casefold()
-    entries = [(did, row) for did, row in roster.items() if needle in did.casefold()]
+    entries = []
+    for did, row in roster.items():
+        profile = profiles.get(did, {})
+        searchable = (did, profile.get('handle', ''), profile.get('displayName', ''), profile.get('description', ''))
+        if any(needle in field.casefold() for field in searchable):
+            entries.append((did, row, profile))
     entries.sort(key=lambda entry: entry[0].casefold())
+    if sort == 'name':
+        entries.sort(key=lambda entry: (
+            not bool(entry[2].get('handle')),
+            (entry[2].get('displayName') or entry[2].get('handle') or entry[0]).casefold(),
+        ))
     if sort == 'status':
         entries.sort(key=lambda entry: STATUS.get(entry[1].get('bootstrap'), 'Unknown'))
     if sort == 'poll':
@@ -27,15 +37,23 @@ def directory_html(seed, sources, query, sort, page, *, roster_available, seed_a
 
     start = (page - 1) * PAGE_SIZE
     rows = []
-    for did, source in entries[start:start + PAGE_SIZE]:
+    for did, source, metadata in entries[start:start + PAGE_SIZE]:
         status = STATUS.get(source.get('bootstrap'), 'Unknown')
         poll = source.get('last_observed')
         reachability = 'Unavailable' if source.get('unavailable_since') else 'Unknown'
         if reachability == 'Unknown' and poll and poll >= (source.get('last_failure_at') or ''):
             reachability = 'Reached'
         profile = 'https://bsky.app/profile/' + quote(did, safe=':')
+        handle = metadata.get('handle')
+        name = metadata.get('displayName') or ('@' + handle if handle else did)
+        identity = f'<a href="{_esc(profile)}">{_esc(name)}</a>'
+        if handle and name != '@' + handle:
+            identity += f'<br><span class="nz-muted">@{_esc(handle)}</span>'
+        if name != did:
+            identity += f'<br><small>{_esc(did)}</small>'
+        description = metadata.get('description') or 'Unavailable'
         rows.append(
-            f'<tr><th scope="row"><a href="{_esc(profile)}">{_esc(did)}</a></th>'
+            f'<tr><th scope="row">{identity}</th><td>{_esc(description)}</td>'
             f'<td>{_esc(status)}</td><td>{_esc(reachability)}</td><td>{_esc(_when(poll) if poll else "Unknown")}</td></tr>'
         )
     options = ''.join(
@@ -43,9 +61,9 @@ def directory_html(seed, sources, query, sort, page, *, roster_available, seed_a
         for key, label in SORTS.items()
     )
     body = (
-        '<h1>Labeler directory</h1><p>Known public ATProto labelers. Open a DID to see its Bluesky profile.</p>'
+        '<h1>Labeler directory</h1><p>Known public ATProto labelers. Open a labeler to see its Bluesky profile.</p>'
         '<p>Collection status describes Labelwatch’s attempts. An accepted poll can return an empty page.</p>'
-        '<form action="/labelers"><label>Search by DID'
+        '<form action="/labelers"><label>Search name, handle, DID, or description'
         f'<input name="q" value="{_esc(query)}" maxlength="256"></label>'
         f'<label>Sort by<select name="sort">{options}</select></label><button>Search</button></form>'
     )
@@ -57,7 +75,7 @@ def directory_html(seed, sources, query, sort, page, *, roster_available, seed_a
     if not rows:
         return page_html('Labeler directory · Labelwatch', body + '<p>No labelers on this page.</p>')
     body += (
-        '<div class="table-wrap"><table><thead><tr><th scope="col">DID</th>'
+        '<div class="table-wrap"><table><thead><tr><th scope="col">Labeler</th><th scope="col">Self-description</th>'
         '<th scope="col">Collection status</th><th scope="col">Reachability</th>'
         '<th scope="col">Last successful poll</th></tr></thead><tbody>'
         + ''.join(rows) + '</tbody></table></div>'

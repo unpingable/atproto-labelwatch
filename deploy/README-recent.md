@@ -196,7 +196,12 @@ The previous epoch's report tree is withdrawn and must not be served.
 discoveries appear after enrollment, and event expiry leaves identities in
 the roster. Collection status and successful polls describe this collector.
 They do not establish current label state. The directory links DIDs to public
-Bluesky profiles. Profile descriptions and handles are not stored in the roster.
+Bluesky profiles. The existing collection timer refreshes up to 25 public
+profiles per successful discovery-enabled round using the Bluesky AppView.
+The directory searches the returned name, handle and self-description and
+links the DID even when the AppView has no profile. The bounded
+`LABELER-PROFILES.json` cache contains only public profile metadata; requests
+for directory pages perform no network lookups.
 
 Before replacing an epoch, export the existing identities in the seed format
 and save the resulting file alongside the epoch records. Use a new output

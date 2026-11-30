@@ -1,6 +1,6 @@
 """Rolling-observatory pages over a real RecentStore; account/export routes unchanged."""
 import html
-from datetime import timedelta
+from datetime import datetime, timedelta
 import importlib.util
 import io
 import json
@@ -360,3 +360,24 @@ def test_directory_can_sort_by_successful_poll(store):
     assert status == 200
     assert body.index(('>' + B + '</a>').encode()) < body.index(('>' + A + '</a>').encode())
     assert b'Sep 02, 2026 at 12:01 UTC' in body
+
+
+def test_directory_hydrates_and_searches_public_profiles(store):
+    from recent_profiles import refresh_profiles
+
+    class Profiles:
+        def request(self, operation, args, **limits):
+            assert operation == 'profiles' and A in args['dids']
+            assert len(args['dids']) <= 25 and limits['timeout_seconds'] == 2
+            return json.dumps({'profiles': [{
+                'did': A, 'handle': 'example.bsky.social', 'displayName': 'Example labeler',
+                'description': 'Labels alt text <examples>',
+            }, {'did': 'did:plc:unrequested', 'handle': 'other.example'}]})
+
+    refresh_profiles(store, Profiles(), now=int(datetime.fromisoformat('2026-09-02T12:00:00+00:00').timestamp()))
+    _, h = site(store)
+    status, _, body = get(h, '/labelers?q=%40example.bsky.social')
+    assert status == 200
+    assert b'Example labeler' in body and b'@example.bsky.social' in body
+    assert b'Labels alt text &lt;examples&gt;' in body
+    assert b'other.example' not in body

@@ -193,6 +193,7 @@ class SiteStatus:
 def handler(product, *, resolver=None, status=None):
     from recent_init import load_roster
     from recent_roster import LEGACY_ROSTER, MAX_SOURCES
+    from recent_profiles import read_profiles
 
     site = status or SiteStatus(product)
     seed = set(load_roster(LEGACY_ROSTER)[0])
@@ -278,7 +279,7 @@ def handler(product, *, resolver=None, status=None):
             return self.redirect("/account?" + urlencode({"did": did, "days": days}))
 
         def labelers(self, args):
-            query, sort, page = args.get("q", "").strip(), args.get("sort", "did"), args.get("page", "1")
+            query, sort, page = args.get("q", "").strip(), args.get("sort", "name"), args.get("page", "1")
             if (set(args) - {"q", "sort", "page"} or len(query) > 256 or sort not in SORTS
                     or not re.fullmatch(r"[1-9][0-9]{0,3}", page)):
                 raise Refused("invalid_directory_request")
@@ -290,7 +291,9 @@ def handler(product, *, resolver=None, status=None):
                 cached_rows = cached.get("operator_sources", {}).get("source_status", []) if cached else []
                 sources = [{"did": row["did"]} for row in cached_rows]
                 available = False
-            self.respond(200, directory_html(seed, sources, query, sort, int(page),
+            root = getattr(getattr(product.provider, "store", None), "root", None)
+            profiles = read_profiles(root) if root is not None else {}
+            self.respond(200, directory_html(seed, sources, profiles, query, sort, int(page),
                                               roster_available=available, seed_available=seed_available), "text/html")
 
         def dispatch(self, path, args):

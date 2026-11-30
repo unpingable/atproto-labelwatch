@@ -694,6 +694,9 @@ class HTTPTransport:
                 raise Refused('discovery repository page ceiling')
             result = {'sources': [{'did': r['did'], 'endpoint': None} for r in repos],
                       'cursor': page.get('cursor')}
+        elif operation == 'profiles':
+            result = await fetch('https://public.api.bsky.app/xrpc/app.bsky.actor.getProfiles',
+                                 [('actors', did) for did in params['dids']])
         elif operation == 'labels':
             did, endpoint = params['did'], params['endpoint']
             if endpoint is None:

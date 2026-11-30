@@ -8,6 +8,7 @@ import argparse
 import json
 
 import os
+import sys
 import time
 
 from labelwatch.recent_collector import Collector, HTTPTransport, Limits, STORE_HOLD
@@ -57,6 +58,14 @@ def main(argv=None):
             collector=Collector(store,transport,limits=limits(),sleep=time.sleep,
                                 stale_seconds=_env_seconds('LABELWATCH_RECENT_STALE_SECONDS',60,3600))
             result=collector.run_round(discover=args.discover)
+            round_info = result['collection'].get('round', {})
+            if args.discover and round_info.get('status') == 'ran' and not round_info.get('store_hold'):
+                try:
+                    from recent_profiles import refresh_profiles
+                    refresh_profiles(store, transport)
+                except Exception as exc:
+                    # Profile hydration is independent of event collection success.
+                    print(f"Labeler profile refresh deferred: {type(exc).__name__}", file=sys.stderr)
     except Exception as exc:
         result = {'round': {'status': 'refused', 'reason': (str(exc) or type(exc).__name__)[:160]}}
         print(json.dumps(result, sort_keys=True), flush=True)
