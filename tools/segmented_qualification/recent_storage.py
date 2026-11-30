@@ -38,6 +38,10 @@ WAL_GATE_BACKOFF=30
 # Per-source request spacing (seconds), enforced by every claim, probes included.
 SOURCE_MIN_INTERVAL=1
 SCHEDULER_POLICY={'warm_seconds':1,'quiet_seconds':30,'failure_base_seconds':30,'failure_max_seconds':900,'failure_counter_max':6,'hot_streak_max':4}
+# Sources that cannot start resolving get an hourly recovery probe at the
+# existing failure counter ceiling. Existing continuations keep normal backoff.
+UNSTARTED_RESOLUTION_RETRY_SECONDS = 3600
+UNSTARTED_RESOLUTION_FAILURES = frozenset(('gaierror', 'labeler endpoint unresolved'))
 _UNSET = object()
 UTC = dt.timezone.utc
 EPOCH = dt.datetime(1970,1,1,tzinfo=UTC)
@@ -546,12 +550,18 @@ class RecentStore(Store):
             c=connect(self.state)
             try:
                 self.recover(c);c.execute('BEGIN IMMEDIATE')
-                row=c.execute('SELECT attempt_token,attempt_start,failures FROM q_recent_sources WHERE did=?',(did,)).fetchone()
+                row=c.execute('SELECT attempt_token,attempt_start,failures,boot_phase,provider_cursor,last_failure_reason '
+                              'FROM q_recent_sources WHERE did=?',(did,)).fetchone()
                 if row is None or not attempt_token or row[0]!=attempt_token:raise RuntimeError('source attempt changed')
                 stamp=clock(observed_at or max(row[1],db.get_meta(c,'q:recent_clock')))
                 if iso(stamp)<row[1]:raise RuntimeError('attempt clock regression')
                 failures=min(SCHEDULER_POLICY['failure_counter_max'],row[2]+1) if failure else 0
                 delay=min(SCHEDULER_POLICY['failure_max_seconds'],SCHEDULER_POLICY['failure_base_seconds']*2**(failures-1)) if failure else SCHEDULER_POLICY['quiet_seconds']
+                if (failure and failures == SCHEDULER_POLICY['failure_counter_max']
+                        and row['boot_phase'] == 'unstarted' and row['provider_cursor'] is None
+                        and reason in UNSTARTED_RESOLUTION_FAILURES
+                        and row['last_failure_reason'] in UNSTARTED_RESOLUTION_FAILURES):
+                    delay = UNSTARTED_RESOLUTION_RETRY_SECONDS
                 due=iso(stamp+dt.timedelta(seconds=delay))
                 c.execute('UPDATE q_recent_sources SET attempt_token=NULL,attempt_start=NULL,hot=0,next_due=?,failures=? WHERE did=?',(due,failures,did))
                 if failure:

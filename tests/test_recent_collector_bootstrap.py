@@ -7,6 +7,7 @@ cursor in ascending order, next cursor = last id, empty page beyond the head
 """
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -611,3 +612,33 @@ def test_pinned_wal_is_a_store_level_condition_not_a_source_failure(store):
 def test_public_host_rule(host, ok):
     from labelwatch.recent_collector import public_host
     assert public_host(host) is ok
+
+
+@pytest.mark.parametrize('reason,phase,delay', [
+    ('labeler endpoint unresolved', 'unstarted', 3600),
+    ('gaierror', 'unstarted', 3600),
+    ('TimeoutError', 'unstarted', 900),
+    ('gaierror', 'established', 900),
+])
+def test_resolution_backoff_at_retry_saturation(store, reason, phase, delay):
+    from recent_storage import connect
+
+    store.remember_sources([{'did': A}])
+    if phase == 'established':
+        started = NOW.isoformat()
+        attempt = store.begin_source_attempt(A, started)
+        store.bootstrap_step(A, attempt, started, dict(phase='unstarted', probes=0, lo=None, hi=None),
+                             phase='established', established='7')
+    for i in range(6):
+        stamp = NOW + timedelta(minutes=1 + 15 * i)
+        attempt = store.begin_source_attempt(A, stamp.isoformat())
+        store.finish_source_attempt(A, attempt, observed_at=stamp.isoformat(), reason=reason)
+
+    with closing(connect(store.state, readonly=True)) as db:
+        observed_phase, failures, next_due = db.execute(
+            'SELECT boot_phase,failures,next_due FROM q_recent_sources WHERE did=?', (A,)
+        ).fetchone()
+    assert (observed_phase, failures) == (phase, 6)
+    assert datetime.fromisoformat(next_due.replace('Z', '+00:00')) == stamp + timedelta(seconds=delay)
+    assert store.collector_claim_source(observed_at=(stamp + timedelta(seconds=delay - 1)).isoformat(), probing=phase == 'unstarted') is None
+    assert store.collector_claim_source(observed_at=(stamp + timedelta(seconds=delay)).isoformat(), probing=phase == 'unstarted')['did'] == A

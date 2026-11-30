@@ -161,6 +161,12 @@ endpoint validation continues to refuse those destinations.
   and disclosed as a store-wide `unknown` gap, so a smaller value would sweep
   a round that systemd has not yet killed.
 
+Unstarted sources with no cursor retry resolution failures on the normal
+backoff until the failure counter reaches its ceiling. Consecutive DNS failures
+or missing labeler endpoints then use hourly probes. Established sources and
+request timeouts use the existing backoff, with a 15-minute maximum. Rolling back the executable can leave a
+previously scheduled hourly probe due up to one hour after its last failure.
+
 ## Daily boundary
 
 The store refuses ingestion whose UTC day differs from the active owner
