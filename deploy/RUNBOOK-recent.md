@@ -142,7 +142,9 @@ After a public-site release, verify that the homepage emits Open Graph and
 large-card metadata and that the image URL, `/instruments/social-card-v1.png`, returns
 HTTP 200 with `Content-Type: image/png` through the public proxy. Check that
 the homepage keeps the recorded interruption count visible and expands the
-individual intervals on request.
+individual intervals on request. An unknown interval can include time when
+collection was running. After the gap log overflows, rotation can combine
+separate gaps into one interval with unknown coverage.
 
 ## Known limitations (accepted)
 

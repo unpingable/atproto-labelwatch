@@ -852,6 +852,9 @@ def landing_html(view, interval=None, error=None, predecessor=None):
         elif _continuity_unknown(predecessor):
             coverage.append('<p><strong>' + CONTINUITY_UNKNOWN + '.</strong> No record establishes whether a previous epoch '
                             'observed part of this window. <a href="/previous-epoch">About the previous epoch</a></p>')
+        if cov['gap_overflow'] or any(g['reason'] == 'unknown' for g in cov['gaps']):
+            coverage.append('<p>Collection may have continued within an interval marked as uncertain. '
+                            'If the gap log fills, separate gaps can be combined into one uncertain interval.</p>')
         if cov['gaps']:
             coverage.append(f'<details><summary>Collection interruptions ({len(cov["gaps"])} recorded)</summary><ul>' + ''.join(
                 '<li>' + _esc(_when(g['start'])) + ' to ' + _esc(_when(g['end'])) + ': ' + _esc(GAP_REASONS.get(g['reason'], GAP_REASONS['unknown'])) + '</li>'

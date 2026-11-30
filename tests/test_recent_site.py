@@ -303,3 +303,11 @@ def test_homepage_collapses_interruption_details(store):
     summary = b'<details><summary>Collection interruptions (1 recorded)</summary>'
     assert summary in body
     assert b'A source was unavailable during this interval.' in body.split(summary, 1)[1].split(b'</details>', 1)[0]
+
+
+def test_homepage_explains_merged_unknown_coverage(store):
+    store.record_gap('2026-09-03T01:00:00Z', '2026-09-03T02:00:00Z', 'unknown')
+    _, h = site(store)
+    _, _, body = get(h, '/')
+    assert b'Collection may have continued within an interval marked as uncertain.' in body
+    assert b'If the gap log fills, separate gaps can be combined into one uncertain interval.' in body
