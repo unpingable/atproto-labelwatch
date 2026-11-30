@@ -381,3 +381,27 @@ def test_directory_hydrates_and_searches_public_profiles(store):
     assert b'Example labeler' in body and b'@example.bsky.social' in body
     assert b'Labels alt text &lt;examples&gt;' in body
     assert b'other.example' not in body
+
+
+def test_directory_profile_search_normalizes_unicode_and_escapes_metadata(store):
+    from recent_profiles import refresh_profiles
+
+    handle = 'x"><script>alert(1)</script>'
+    description = 'Cafe\u0301 日本語 <img src=x onerror=alert(1)> ' + 'x' * 2000
+
+    class Profiles:
+        def request(self, operation, args, **limits):
+            return json.dumps({'profiles': [{
+                'did': A, 'handle': handle, 'displayName': '<svg onload=alert(1)>',
+                'description': description,
+            }]})
+
+    refresh_profiles(store, Profiles(), now=int(datetime.fromisoformat('2026-09-02T12:00:00+00:00').timestamp()))
+    _, h = site(store)
+    status, _, body = get(h, '/labelers?' + urlencode({'q': 'CAFÉ 日本語'}))
+    assert status == 200 and A.encode() in body
+    for literal in (handle, '<svg onload=alert(1)>', '<img src=x onerror=alert(1)>'):
+        assert literal.encode() not in body
+        assert html.escape(literal).encode() in body
+    assert ('x' * 1025).encode() not in body
+    assert b'Unavailable' in get(h, '/labelers?' + urlencode({'q': B}))[2]

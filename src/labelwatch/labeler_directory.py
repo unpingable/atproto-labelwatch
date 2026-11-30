@@ -1,5 +1,6 @@
 """Public directory over labeler identities and bounded collector status."""
 
+from unicodedata import normalize
 from urllib.parse import quote, urlencode
 
 from .recent_observations import _esc, _when, page_html
@@ -14,15 +15,19 @@ STATUS = {
 SORTS = {'name': 'Name or handle', 'did': 'DID', 'status': 'Collection status', 'poll': 'Last successful poll'}
 
 
+def _search_text(value):
+    return normalize('NFC', value.casefold())
+
+
 def directory_html(seed, sources, profiles, query, sort, page, *, roster_available, seed_available):
     roster = {did: {} for did in seed}
     roster.update((row['did'], row) for row in sources)
-    needle = query.lstrip('@').casefold()
+    needle = _search_text(query.lstrip('@'))
     entries = []
     for did, row in roster.items():
         profile = profiles.get(did, {})
         searchable = (did, profile.get('handle', ''), profile.get('displayName', ''), profile.get('description', ''))
-        if any(needle in field.casefold() for field in searchable):
+        if any(needle in _search_text(field) for field in searchable):
             entries.append((did, row, profile))
     entries.sort(key=lambda entry: entry[0].casefold())
     if sort == 'name':
