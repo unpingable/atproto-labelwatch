@@ -129,6 +129,18 @@ every other refusal needs an explicit operator rule, which does not exist.
   `collection.refused_sources`), and 1 only when the round was refused (store hold,
   deadline before any attempt, store open/reserve refusal).
 
+## Forward collection after initial observations
+
+Once a source has inserted observations in the epoch, ordinary polls at a
+committed continuation keep advancing through valid pages even when every row
+is filtered. The 16-page history cap remains during initial positioning for
+sources that have yet to insert observations. Each round still has a page and
+time budget, and the usual cursor validation and 48-hour authored-time filter
+apply. The observation count is per enrolled DID for the epoch. A changed
+resolved endpoint requires fresh bootstrap and still uses that DID's observation
+count once a new continuation is committed. Sources already probing or refused
+from a lost position require separate recovery.
+
 ## Review r2 rulings (2026-10-08)
 
 * Order: a page reached by following the previous page's cursor that repeats rows
@@ -139,7 +151,7 @@ every other refusal needs an explicit operator rule, which does not exist.
   `id > x` filtering: for such providers only the head position is trusted. A provider
   that re-renders one label identity at a new id (Ozone current-state) can raise the
   flag falsely; the error is in the conservative direction.
-* Post-establishment history: 16 consecutive full pages whose rows were all pre-epoch
+* Historical post-establishment rule (superseded above): 16 consecutive full pages whose rows were all pre-epoch
   or late re-arm probing from the current position (`boot_lo`, probe budget applies);
   with the budget spent or a non-numeric position the source is
   `bootstrap_refused:premature_head`.
@@ -171,7 +183,7 @@ every other refusal needs an explicit operator rule, which does not exist.
   rows. If it returns at least as many (and at least 10), the provider caps pages:
   that size becomes the full-page size for the rest of the search. Cost: at most
   one extra probe per establishment (still under the 72 store cap).
-* History cap: after establishment, 16 consecutive pages of any size with zero
+* Historical history cap (superseded above): after establishment, 16 consecutive pages of any size with zero
   accepted rows (pre-epoch, late, undated or future) and an advancing cursor re-probe
   from the current position, or refuse `premature_head`. Only a page with accepted
   rows resets the count.

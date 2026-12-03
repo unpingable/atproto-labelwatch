@@ -837,8 +837,9 @@ class RecentStore(Store):
         accept as source-dated before the epoch floor (or undatable); they are a
         disclosure, never observations and never a coverage gap. 'late' counts
         rows inside the epoch but older than acceptance minus the late allowance.
-        history=True marks a full page whose rows were all skipped as too old;
-        BOOTSTRAP_POLICY.history_pages consecutive ones re-probe the head.
+        history=True marks an advancing page with all rows filtered out.
+        The history cap applies while establishing collection. After inserting
+        observations, a source with a known continuation keeps polling forward.
         Overlap on a cursor-following page (rows already seen) marks the source
         cursor_order_unverified: rows are still accepted, continuity is not claimed.
         """
@@ -886,10 +887,12 @@ class RecentStore(Store):
                     evidence=json.dumps({**order_evidence,'at':iso(stamp)},sort_keys=True)
                 if evidence:
                     c.execute('UPDATE q_recent_sources SET cursor_order_unverified=1,cursor_order_evidence=COALESCE(cursor_order_evidence,?) WHERE did=?',(evidence[:1024],source))
-                streak=c.execute('SELECT history_streak,boot_probes FROM q_recent_sources WHERE did=?',(source,)).fetchone()
-                # Any page with zero accepted rows and an advancing cursor counts;
-                # only a page with accepted rows resets the streak.
-                streak,probes=(streak[0]+1 if history else 0 if rows else streak[0]),streak[1]
+                previous_streak,probes,accepted_rows=c.execute('SELECT history_streak,boot_probes,accepted_rows FROM q_recent_sources WHERE did=?',(source,)).fetchone()
+                # Authored-time filtering does not invalidate a known continuation.
+                if rows or (request_cursor is not None and accepted_rows):
+                    streak=0
+                else:
+                    streak=previous_streak+int(history)
                 if streak>=BOOTSTRAP_POLICY['history_pages']:
                     # Premature head: re-probe from here (budget applies) or refuse.
                     numeric=isinstance(position,str) and position.isdigit() and len(position)<=16 and int(position)<=BOOTSTRAP_POLICY['cursor_max']

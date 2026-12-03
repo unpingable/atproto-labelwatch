@@ -484,8 +484,7 @@ class Collector:
         skipped = {k: v for k, v in (('pre_epoch', pre_epoch), ('undated', undated), ('late', late), ('future', future)) if v}
         extra = {'skipped': skipped} if skipped else {}
         if normalized and not kept and next_cursor is not None:
-            # Any page (any size) with zero accepted rows and an advancing cursor
-            # counts toward the history cap; one undated row does not reset it.
+            # The store uses this signal to cap traversal during establishment.
             extra['history'] = True
         if len(normalized) >= JUMP_MIN_ROWS and before is not None and after is not None and after-before > CURSOR_JUMP*len(normalized):
             # Disclosure heuristic, not a loss detector: ids skipped by the provider.

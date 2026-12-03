@@ -642,3 +642,46 @@ def test_resolution_backoff_at_retry_saturation(store, reason, phase, delay):
     assert datetime.fromisoformat(next_due.replace('Z', '+00:00')) == stamp + timedelta(seconds=delay)
     assert store.collector_claim_source(observed_at=(stamp + timedelta(seconds=delay - 1)).isoformat(), probing=phase == 'unstarted') is None
     assert store.collector_claim_source(observed_at=(stamp + timedelta(seconds=delay)).isoformat(), probing=phase == 'unstarted')['did'] == A
+
+
+def test_established_source_keeps_position_across_filtered_pages(store):
+    clock = Clock()
+    lab = Labeler(A, 2**45, recent=5)
+    transport = Transport(clock, [lab])
+    enroll(store, A)
+    assert until_decided(store, transport, clock, A)['bootstrap'] == 'established'
+    run(store, transport, clock)
+    initial = status(store, A)
+    assert initial['accepted_rows'] > 0
+    initial_head = lab.size
+    initial_probes = len(probes(transport))
+
+    # Reproduce the preserved audit shape with synthetic rows. A known source
+    # keeps returning advancing numeric pages, but authored time filters them.
+    lab.size += 1701
+    lab.cts = lambda i: ('2026-10-08T11:00:00Z' if i == lab.size
+                         else '2024-01-01T00:00:00Z')
+    run(store, transport, clock, ticks=15)
+    final = status(store, A)
+    assert final['bootstrap'] == 'established', final
+    assert len(probes(transport)) == initial_probes
+    assert store.collector_cursor(A) == str(initial_head + 1701)
+    assert final['accepted_rows'] == initial['accepted_rows'] + 1
+    assert final['pre_epoch_skipped'] == initial['pre_epoch_skipped'] + 1700
+
+
+def test_history_cap_still_bounds_a_source_without_observations(store):
+    clock = Clock()
+    lab = Labeler(A, 0)
+    transport = Transport(clock, [lab])
+    enroll(store, A)
+    assert until_decided(store, transport, clock, A)['bootstrap'] == 'established'
+
+    lab.size = 2000
+    lab.cts = lambda i: '2024-01-01T00:00:00Z'
+    run(store, transport, clock, ticks=16, pages=1)
+    state = store.collector_source_state(A)
+    assert state['phase'] == 'probing'
+    assert state['cursor'] is None
+    assert state['lo'] == '1600'
+    assert status(store, A)['accepted_rows'] == 0
