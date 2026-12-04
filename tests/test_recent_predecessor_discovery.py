@@ -63,7 +63,7 @@ def test_first_install_flag_records_no_predecessor_and_no_uncertainty(admitted, 
     assert 'There is no previous epoch' in out['/previous-epoch']
 
 
-def test_discovers_predecessor_from_published_overview(admitted, pubdir, capsys):
+def test_discovers_predecessor_from_published_overview(admitted, pubdir, capsys, monkeypatch):
     root = admitted / 'epoch'
     first = init(root, T0)
     published = publish_overview(root, pubdir, T0 + datetime.timedelta(hours=2), capsys)
@@ -71,6 +71,13 @@ def test_discovers_predecessor_from_published_overview(admitted, pubdir, capsys)
     published['coverage']['observed_through'] = iso(T0 + datetime.timedelta(hours=1))
     (pubdir / 'overview.json').write_text(json.dumps(published))
     lose(root)
+    # Keep both clocks in the fixture's 30-day window. The CLI still exercises
+    # its normal acceptance-clock and published-predecessor discovery paths.
+    replacement_time = T0 + datetime.timedelta(hours=3)
+    monkeypatch.setitem(globals(), 'now', lambda: replacement_time)
+    acceptance_clock = recent_init.acceptance_clock
+    monkeypatch.setattr(recent_init, 'acceptance_clock',
+                        lambda stamp, allowance, wall: acceptance_clock(stamp, allowance, replacement_time))
     receipt = run_init(root, capsys)
     pred = receipt['predecessor']
     assert (pred['recorded'], pred['generation_id'], pred['started_at'], pred['end_reason'], pred['basis']) == (
