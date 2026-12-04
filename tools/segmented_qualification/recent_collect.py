@@ -11,6 +11,7 @@ import os
 import sys
 import time
 
+from labelwatch.longitudinal import enabled as survey_enabled
 from labelwatch.recent_collector import Collector, HTTPTransport, Limits, STORE_HOLD
 
 HOLD_EXIT = 75
@@ -54,9 +55,11 @@ def main(argv=None):
         # Refuse the current filesystem reserve before discovery, requests or
         # bootstrap metadata writes; policy parsing alone is not admission.
         store.check_capacity()
+        survey_pages = [] if survey_enabled() else None
         with HTTPTransport() as transport:
             collector=Collector(store,transport,limits=limits(),sleep=time.sleep,
-                                stale_seconds=_env_seconds('LABELWATCH_RECENT_STALE_SECONDS',60,3600))
+                                stale_seconds=_env_seconds('LABELWATCH_RECENT_STALE_SECONDS',60,3600),
+                                survey_pages=survey_pages)
             result=collector.run_round(discover=args.discover)
             round_info = result['collection'].get('round', {})
             if args.discover and round_info.get('status') == 'ran' and not round_info.get('store_hold'):
@@ -71,6 +74,12 @@ def main(argv=None):
         print(json.dumps(result, sort_keys=True), flush=True)
         __import__('recent_publish').write_status_quietly(args.store, result)
         return 1
+    if survey_pages is not None:
+        try:
+            from recent_survey import record_round
+            result['survey'] = record_round(store, result, survey_pages)
+        except Exception:
+            result['survey'] = {'status': 'unavailable'}
     print(json.dumps(result,sort_keys=True),flush=True)
     __import__('recent_publish').write_status_quietly(args.store,result)  # /health reads <store>/STATUS.json
     round_=result['collection'].get('round',{})

@@ -92,6 +92,12 @@ When the store is missing, emptied or unreadable:
   epoch's bounds; without them the loss can still be declared, with unknown
   extent.
 
+The optional [longitudinal survey](deploy/README-recent.md#optional-longitudinal-survey)
+keeps bounded historical encounter aggregates under a separate retention policy.
+It describes provider-authored dates, local receipt times and known gap
+intervals independently. Its retained evidence does not enter the rolling
+observation window.
+
 The source roster seed only decides which labelers are enrolled; it can be
 re-applied and carries no observation history.
 

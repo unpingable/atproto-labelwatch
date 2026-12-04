@@ -19,7 +19,7 @@ def _search_text(value):
     return normalize('NFC', value.casefold())
 
 
-def directory_html(seed, sources, profiles, query, sort, page, *, roster_available, seed_available):
+def directory_html(seed, sources, profiles, query, sort, page, *, roster_available, seed_available, survey_available=False):
     roster = {did: {} for did in seed}
     roster.update((row['did'], row) for row in sources)
     needle = _search_text(query.lstrip('@'))
@@ -56,6 +56,9 @@ def directory_html(seed, sources, profiles, query, sort, page, *, roster_availab
             identity += f'<br><span class="nz-muted">@{_esc(handle)}</span>'
         if name != did:
             identity += f'<br><small>{_esc(did)}</small>'
+        if survey_available:
+            link = '/survey?' + urlencode({'did': did})
+            identity += f'<br><a href="{_esc(link)}">Observation history</a>'
         description = metadata.get('description') or 'Unavailable'
         rows.append(
             f'<tr><th scope="row">{identity}</th><td>{_esc(description)}</td>'

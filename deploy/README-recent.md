@@ -222,3 +222,58 @@ PYTHONPATH=src:. python tools/segmented_qualification/recent_roster.py \
 The exporter reads the bounded roster. It fails if the combined seed is too
 large for the next collector. Keep the last successful seed for recovery
 when the previous store is unavailable.
+
+
+## Optional longitudinal survey
+
+Set `LABELWATCH_LONGITUDINAL_SURVEY=1` in the collector and product units'
+shared environment and restart the product unit to read it. The collector
+can populate evidence while the survey is private. When public serving is
+approved, admit the exact `/survey` route in the existing public proxy
+allowlist. Keep `/health` on its operator route. The directory shows
+Observation history links once the sidecar has a recorded round.
+
+The reader accepts `/survey?did=<labeler DID>`. The optional
+`before=YYYY-MM-DD` selects the exclusive end of a bounded 31-UTC-day page
+within retention. Browsers receive HTML and clients requesting JSON get the
+same bounded aggregate evidence as JSON. Missing or unreadable survey state
+returns HTTP 503. Existing history displays its last recorded round and
+reports stale recording after twice the product's collection cadence.
+A failed survey write also appears in the ordinary collection status and
+does not change the rolling collection result or its exit status. Normal
+SQLite lock waits and statement work have independent deadlines. Kernel I/O
+including fsync can stall beyond a SQLite progress deadline; the existing
+unit timeout remains the outer process boundary.
+
+Inside the admitted epoch directory, `longitudinal.sqlite` has its own
+180-UTC-day encounter retention, a 64 MiB SQLite page ceiling and a
+separate DELETE rollback-journal peak. The collector admits the survey
+transaction against the existing filesystem reserve with up to 129 MiB of
+headroom. Expired survey evidence is removed on the next successful
+survey write and its database pages can be reused. The normal rolling
+retention path does not consume the survey. Keep this file in operator
+custody for the named acquisition epoch if its recent store is retired.
+The first slice reads the selected epoch's sidecar. Cross-epoch browsing
+requires separate evidence custody and is open work.
+
+The collector batches page aggregates only after its ordinary cursor
+commit. Encounter time is the UTC receipt clock after transport returned
+the page and before attribution and label validation. The late counts hold
+returned rows aggregated by encounter day and provider-authored UTC day.
+They apply to the late class inside the epoch floor and outside the
+48-hour allowance. Valid adjacent replays flagged by the rolling store
+count as poll witnesses and contribute zero delayed rows. Distinct pages
+may contain repeated labels. It retains no label targets, values, payloads, cursor bytes or
+raw transport metadata. Provider host changes compare private
+epoch-scoped host fingerprints. The public view shows the count of
+changes in the stored host witness, rather than the fingerprints.
+
+Accepted pages use the receipt day. Failed-attempt counts and endpoint or
+phase witnesses use the day of the round-end sample, including a round that
+crosses midnight. The separate dated
+gap list contains known collector interruption intervals. Coverage
+between polls and on delayed labels' authored dates remains unknown.
+The last successfully recorded batch defines the readback frontier. An
+interrupted process can lose a survey batch after the rolling cursor has
+advanced. The survey preserves the previous committed aggregate, and
+absent batches supply no evidence of quiet or retirement.

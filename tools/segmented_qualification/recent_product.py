@@ -3,7 +3,7 @@
 
 Run only on an admitted RecentStore:
   PYTHONPATH=src:. python tools/segmented_qualification/recent_product.py --store PATH
-Routes: / (landing), /labelers, /about, /previous-epoch, /health (operator JSON with source
+Routes: / (landing), /labelers, /survey (optional), /about, /previous-epoch, /health (operator JSON with source
 DIDs: loopback/operator-only, never routed publicly),
 /lookup (DID or handle -> /account), /account, /exports, /download,
 /instruments/social-card-v1.png, /instruments/fonts/<file>. Binds 127.0.0.1 only.
@@ -20,12 +20,14 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlencode
 
 from labelwatch.labeler_directory import SORTS, directory_html
+from labelwatch.longitudinal import SURVEY_FILE, Survey, enabled as survey_enabled, survey_html
+from labelwatch.ingest import _is_valid_did
 from labelwatch.recent_observations import (Limits, RecentObservations, Refused, account_html, timestamp, iso,
                                             landing_html, about_html, previous_epoch_html, lookup_refusal_html,
                                             refusal_html, api_html, busy)
@@ -205,6 +207,9 @@ def handler(product, *, resolver=None, status=None):
         except (OSError, ValueError):
             seed_available = False
 
+    root = getattr(getattr(product.provider, "store", None), "root", None)
+    survey = Survey(root / SURVEY_FILE) if root is not None and survey_enabled() else None
+
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
@@ -291,10 +296,39 @@ def handler(product, *, resolver=None, status=None):
                 cached_rows = cached.get("operator_sources", {}).get("source_status", []) if cached else []
                 sources = [{"did": row["did"]} for row in cached_rows]
                 available = False
-            root = getattr(getattr(product.provider, "store", None), "root", None)
             profiles = read_profiles(root) if root is not None else {}
             self.respond(200, directory_html(seed, sources, profiles, query, sort, int(page),
-                                              roster_available=available, seed_available=seed_available), "text/html")
+                                              roster_available=available, seed_available=seed_available,
+                                              survey_available=survey is not None and survey.available()), "text/html")
+
+        def survey(self, args):
+            if set(args) - {"did", "before"} or not _is_valid_did(args.get("did", "")):
+                raise Refused("invalid_survey_request")
+            before = date.fromisoformat(args["before"]) if "before" in args else None
+            if survey is None:
+                self.respond(404, {"error": "survey_not_enabled"})
+                return
+            try:
+                now = product.now()
+                view = survey.read(args["did"], now=now, before=before)
+            except (OSError, RuntimeError, sqlite3.Error):
+                if self.wants_html():
+                    self.respond(503, refusal_html("survey_evidence_unavailable"), "text/html")
+                else:
+                    self.respond(503, {"error": "survey_evidence_unavailable", "complete": False})
+                return
+            cached, _ = site.cached_status()
+            survey_status = (cached or {}).get("survey", {}).get("status")
+            if survey_status == "unavailable":
+                view["recording_status"] = "unavailable"
+            elif (now-timestamp(view["last_recorded_round"])).total_seconds() > 2*site.collect_cadence:
+                view["recording_status"] = "stale"
+            else:
+                view["recording_status"] = "recently recorded"
+            if self.wants_html():
+                self.respond(200, survey_html(view), "text/html")
+            else:
+                self.respond(200, view)
 
         def dispatch(self, path, args):
             if path == "/":
@@ -357,6 +391,9 @@ def handler(product, *, resolver=None, status=None):
                     return
                 if request.path == "/labelers":
                     self.labelers(args)
+                    return
+                if request.path == "/survey":
+                    self.survey(args)
                     return
                 if request.path == "/lookup":
                     self.lookup(args)

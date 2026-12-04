@@ -405,3 +405,30 @@ def test_directory_profile_search_normalizes_unicode_and_escapes_metadata(store)
         assert html.escape(literal).encode() in body
     assert ('x' * 1025).encode() not in body
     assert b'Unavailable' in get(h, '/labelers?' + urlencode({'q': B}))[2]
+
+
+def test_directory_links_only_to_available_longitudinal_view(store, monkeypatch):
+    from labelwatch.longitudinal import SURVEY_FILE, Survey
+
+    monkeypatch.setenv('LABELWATCH_LONGITUDINAL_SURVEY', '1')
+    query = urlencode({'did': A})
+    _, h = site(store)
+    assert b'Observation history' not in get(h, '/labelers?' + urlencode({'q': A}))[2]
+    assert get(h, '/survey?' + query)[0] == 503
+
+    survey = Survey(store.root / SURVEY_FILE)
+    survey.record(NOW, [{'source': A, 'encountered_at': NOW.isoformat(),
+                         'late_by_day': {'2026-09-02': 3}, 'inserted': 0}], [],
+                  {'epoch': store.frontier()['acquisition']['generation_id'],
+                   'sources': {A: {'phase': 'established'}}, 'gaps': [], 'gap_overflow': False})
+    body = get(h, '/labelers?' + urlencode({'q': A}))[2]
+    assert b'Observation history' in body and b'/survey?did=' in body
+    status_code, _, body = get(h, '/survey?' + query, 'text/html')
+    assert status_code == 200
+    assert b'2026-09-02' in body and b'Coverage on the authored dates remains unknown.' in body
+    assert b'provider_key' not in body
+    import recent_publish
+    recent_publish.write_status(store, {'survey': {'status': 'unavailable'}}, now=NOW)
+    assert b'Survey recording unavailable' in get(h, '/survey?' + query, 'text/html')[2]
+    assert get(h, '/survey?' + query + '&before=2600-01-01')[0] == 400
+    assert get(h, '/survey?' + query + '&before=1900-01-01')[0] == 400
