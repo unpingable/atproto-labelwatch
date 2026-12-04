@@ -334,7 +334,8 @@ class Collector:
                 # Nothing due (per-source spacing, quiet backoff): wait for the next
                 # due source if it falls inside this round's deadline, else stop.
                 next_due = getattr(self.store, 'collector_next_due', None)
-                due = _source_time(self._store_call(next_due)) if next_due else None
+                wait_options = extra if fair_claim else {}
+                due = _source_time(self._store_call(next_due, **wait_options)) if next_due else None
                 wait = (due-stamp).total_seconds() if due is not None else None
                 if self.sleep is None or wait is None or wait <= 0 or self.monotonic()+wait >= deadline \
                         or waits >= self.limits.pages:

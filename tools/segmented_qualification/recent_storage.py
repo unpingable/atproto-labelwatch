@@ -620,12 +620,14 @@ class RecentStore(Store):
             return [dict(r) for r in c.execute('SELECT did,endpoint FROM q_recent_sources ORDER BY did LIMIT ?',(limit,))]
         finally:c.close()
 
-    def collector_next_due(self):
-        """Earliest time any claimable source becomes due (spacing included), or None."""
+    def collector_next_due(self,*,exclude=()):
+        """Earliest eligible request time outside this round's exclusions."""
         c=connect(self.state,readonly=True)
         try:
             self.require(c);best=None
-            for next_due,last in c.execute("SELECT next_due,last_request FROM q_recent_sources WHERE boot_phase!='refused'"):
+            rows=c.execute("SELECT next_due,last_request FROM q_recent_sources WHERE boot_phase!='refused' "
+                           "AND did NOT IN (SELECT value FROM json_each(?))",(json.dumps(list(exclude)),))
+            for next_due,last in rows:
                 due=_source_ready_at(next_due,last)
                 best=due if best is None or due<best else best
             return None if best is None else iso(best)

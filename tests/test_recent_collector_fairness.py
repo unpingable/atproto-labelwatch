@@ -113,3 +113,16 @@ def test_unknown_or_future_authored_rows_do_not_mark_catchup(store):
     historical = store.collector_claim_fair_source(observed_at=NOW.isoformat())
     assert preferred['schedule']['class'] == 'current'
     assert historical['schedule']['class'] == 'catchup' and historical['did'] == C
+
+
+def test_capped_bootstrap_does_not_stop_wait_for_spaced_catchup(store):
+    ready(store, C)
+    old_page(store, C)
+    enroll(store, D)
+    clock = Clock()
+    transport = Transport(clock, [Labeler(C, 100000), Labeler(D, 1 << 42)])
+    report = run(store, transport, clock, pages=4, seconds=5, bootstrap_probes=1)[0]
+    assert [row['schedule']['class'] for row in report['results']] == [
+        'bootstrap', 'catchup', 'catchup', 'catchup',
+    ]
+    assert store.collector_cursor(C) == '400'
