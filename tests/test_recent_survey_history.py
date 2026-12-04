@@ -238,3 +238,20 @@ def test_three_year_ecosystem_keeps_earlier_months_accessible(tmp_path):
     earlier = survey.monthly(None, now=now, before=datetime.fromisoformat(overview['before_month']).date())
     assert earlier['months'][0]['month'] == '2026-12'
     assert earlier['months'][0]['first_observations'] == 1
+
+
+def test_failed_source_commits_a_deliverable_receipt(store, tmp_path):
+    from recent_survey import drain, pending
+
+    stamp = Clock().now()
+    enroll(store, A)
+    store.survey_receipts = True
+    token = store.begin_source_attempt(A, stamp.isoformat())
+    end = stamp+timedelta(seconds=1)
+    store.finish_source_attempt(A, token, observed_at=end.isoformat(), reason='TimeoutError')
+    receipt, = pending(store)
+    assert receipt['kind'] == 'failure'
+    assert receipt['at'] == end.isoformat(timespec='microseconds').replace('+00:00', 'Z')
+    survey = Survey(tmp_path/'survey.sqlite')
+    assert drain(store, survey, now=end)['pending_receipts'] == 0
+    assert survey.monthly(A, now=end)['months'][0]['failed_attempts'] == 1

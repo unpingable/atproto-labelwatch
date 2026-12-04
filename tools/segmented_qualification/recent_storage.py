@@ -616,7 +616,7 @@ class RecentStore(Store):
                         rearm=None if final else iso(stamp+dt.timedelta(seconds=BOOTSTRAP_POLICY['rearm_seconds']))
                         reason=('bootstrap_refused_final:' if final else 'bootstrap_refused:')+'provider_rejects:'+rejected
                         c.execute("UPDATE q_recent_sources SET boot_phase='refused',boot_reason=?,unavailable_since=NULL,rearm_at=? WHERE did=?",(reason,rearm,did))
-                    self._survey_receipt(c, 'failure', stamp, source=did)
+                    self._survey_receipt(c, 'failure', iso(stamp), source=did)
                 c.commit()
             finally:c.close()
 
