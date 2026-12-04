@@ -15,8 +15,10 @@ import hashlib
 import sqlite3
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 import storage
 from labelwatch.rfc3339 import parse_utc
+from labelwatch.longitudinal import enabled as survey_enabled
 from storage import Store, owned, connect, lock, db, custody, ingest, sha, syncdir
 
 # Bounded head establishment (BOOTSTRAP.md). A cursorless new-epoch source
@@ -76,7 +78,8 @@ DERIVED = {'derived_label_fp','derived_labeler_lag_7d','derived_labeler_reversal
            'derived_author_day','derived_author_labeler_day','boundary_edges','boundary_targets'}
 CONTROL = {'meta','label_events','labelers','provider_registry','sqlite_sequence','q_segments',
            'q_pending','q_transition','q_archive','q_hot_keys','custody_archives','q_recent_seen',
-           'q_recent_transition','q_recent_protected','q_recent_counts','q_recent_gaps','q_recent_sources'}
+           'q_recent_transition','q_recent_protected','q_recent_counts','q_recent_gaps','q_recent_sources',
+           'q_recent_survey_outbox'}
 
 LIMITS={'meta':4096,'provider_registry':10000,'labelers':100000,
         'q_recent_seen':100000000,'q_hot_keys':100000000,'custody_archives':32,
@@ -166,6 +169,10 @@ def day_name(number):
 
 
 class RecentStore(Store):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.survey_receipts = survey_enabled()
+
     @classmethod
     def create(cls, root, now, days=30, predecessor=None):
         """predecessor (labelwatch.predecessor.v1) is recorded when given; recent_init always gives one.
@@ -609,6 +616,7 @@ class RecentStore(Store):
                         rearm=None if final else iso(stamp+dt.timedelta(seconds=BOOTSTRAP_POLICY['rearm_seconds']))
                         reason=('bootstrap_refused_final:' if final else 'bootstrap_refused:')+'provider_rejects:'+rejected
                         c.execute("UPDATE q_recent_sources SET boot_phase='refused',boot_reason=?,unavailable_since=NULL,rearm_at=? WHERE did=?",(reason,rearm,did))
+                    self._survey_receipt(c, 'failure', stamp, source=did)
                 c.commit()
             finally:c.close()
 
@@ -710,6 +718,7 @@ class RecentStore(Store):
                     c.execute("""UPDATE q_recent_sources SET provider_cursor=NULL,last_page=NULL,boot_phase='unstarted',boot_probes=0,
                         boot_lo=NULL,boot_hi=NULL,boot_cursor=NULL,boot_at=NULL,boot_reason=NULL,history_streak=0,boot_confirm=NULL,
                         last_failure_reason='endpoint_changed' WHERE did=? AND boot_phase!='refused'""",(did,))
+                    self._survey_receipt(c, 'endpoint_reset', stamp, source=did)
                 c.commit();return {'changed':changed}
             finally:c.close()
 
@@ -750,7 +759,7 @@ class RecentStore(Store):
                                or unordered or undated_only else 'established_sources_only'}
         finally:c.close()
 
-    def bootstrap_step(self,did,attempt_token,observed_at,expect,phase,lo=None,hi=None,established=None,reason=None,finish=True,confirm=None):
+    def bootstrap_step(self,did,attempt_token,observed_at,expect,phase,lo=None,hi=None,established=None,reason=None,finish=True,confirm=None,survey_encounter=None):
         """Persist one probe outcome before the next request (compare-and-set).
 
         established sets provider_cursor (None = provider beginning) and keeps
@@ -786,6 +795,8 @@ class RecentStore(Store):
                     c.execute('UPDATE q_recent_sources SET boot_reason=? WHERE did=?',('bootstrap_refused:'+(reason or 'unspecified'),did))
                 if finish or phase!='established':
                     c.execute('UPDATE q_recent_sources SET attempt_token=NULL,attempt_start=NULL,hot=0,failures=0,next_due=? WHERE did=?',(stamp,did))
+                if survey_encounter is not None:
+                    self._survey_receipt(c, 'probe', survey_encounter, source=did)
                 self.caps(c,scan=False);c.commit()
                 return {'phase':phase,'probes':probes,'lo':lo,'hi':hi,'cursor':established if phase=='established' else None,
                         'reason':'bootstrap_refused:'+reason if phase=='refused' else None}
@@ -907,7 +918,36 @@ class RecentStore(Store):
         due=iso(stamp+dt.timedelta(seconds=delay))
         c.execute('UPDATE q_recent_sources SET hot=?,next_due=?,failures=0 WHERE did=?',(hot,due,source))
 
-    def accept_page(self,rows,*,source,request_cursor,next_cursor,observed_at,death=None,attempt_token=None,skipped=None,history=False,order_evidence=None):
+    def _survey_receipt(self, c, kind, observed_at, *, source=None, coverage_candidate=True, **payload):
+        if not self.survey_receipts:
+            return
+        c.execute("""CREATE TABLE IF NOT EXISTS q_recent_survey_outbox(
+            seq INTEGER PRIMARY KEY, payload TEXT NOT NULL)""")
+        lo, hi = c.execute('SELECT min(seq),max(seq) FROM q_recent_survey_outbox').fetchone()
+        if lo is not None and hi-lo >= 8191:
+            raise RuntimeError('survey_outbox_full')
+        event = {'epoch': self.acquisition(c)['generation_id'], 'at': iso(clock(observed_at)),
+                 'kind': kind, **payload}
+        if source is not None:
+            endpoint, phase, cursor, unordered = c.execute("""SELECT endpoint,boot_phase,provider_cursor,
+                cursor_order_unverified FROM q_recent_sources WHERE did=?""", (source,)).fetchone()
+            try:
+                host = urlsplit(endpoint).hostname if endpoint else None
+            except ValueError:
+                host = None
+            event.update(source=source, established=coverage_candidate and (phase == 'established' or cursor is not None)
+                         and phase != 'refused' and not unordered,
+                         provider=hashlib.sha256(host.rstrip('.').encode()).hexdigest() if host else None)
+        encoded = json.dumps(event, separators=(',', ':'))
+        if len(encoded.encode()) > 8192:
+            raise ValueError('survey receipt exceeds byte ceiling')
+        seq = int(db.get_meta(c, 'q:recent_survey_seq') or 0) + 1
+        c.execute('INSERT INTO q_recent_survey_outbox VALUES (?,?)', (seq, encoded))
+        db.set_meta(c, 'q:recent_survey_seq', str(seq))
+
+    def accept_page(self, rows, *, source, request_cursor, next_cursor, observed_at, death=None,
+                    attempt_token=None, skipped=None, history=False, order_evidence=None,
+                    survey_encounter=None, survey_late=None, survey_digest=None):
         """Opaque provider continuation CAS; no manufactured upstream cursor.
 
         The last bounded page remembers its exact hashes after window expiry,
@@ -947,10 +987,23 @@ class RecentStore(Store):
                 unavailable=clock(current[4]) if current[4] is not None else None
                 if unavailable is not None and unavailable<=stamp:
                     metrics['recovery_latency_seconds']=round((stamp-unavailable).total_seconds(),3)
+                previous_digest = previous.pop('survey_digest', None) if previous else None
+                coverage_candidate = bool(rows) or not skipped
                 if previous==page:
                     self._schedule_success(c,source,False,request_cursor,next_cursor,stamp,force_quiet=True)
                     c.execute('UPDATE q_recent_sources SET attempt_token=NULL,attempt_start=NULL,unavailable_since=NULL WHERE did=?',(source,))
-                    c.commit();return {'inserted':0,'cursor':current[0],'replayed_page':True,**metrics}
+                    if survey_encounter is not None:
+                        self._survey_receipt(c, 'page', survey_encounter, source=source, inserted=0,
+                                             coverage_candidate=coverage_candidate,
+                                             late={} if survey_digest == previous_digest else survey_late or {})
+                    if survey_digest != previous_digest:
+                        saved = dict(page, survey_digest=survey_digest) if survey_digest else page
+                        c.execute('UPDATE q_recent_sources SET last_page=? WHERE did=?',
+                                  (json.dumps(saved, sort_keys=True), source))
+                    if death:death('before_recent_ingest_commit')
+                    c.commit()
+                    if death:death('after_recent_ingest_commit')
+                    return {'inserted':0,'cursor':current[0],'replayed_page':True,**metrics}
                 if current[0]!=request_cursor:raise RuntimeError('provider continuation changed; page refused')
                 # Guard the full payload digest as well as canonical source hash.
                 # Within retained custody, normal identity lookup checks payload.
@@ -961,7 +1014,8 @@ class RecentStore(Store):
                 accepted,duplicates=self._stage_observations(c,fresh,stamp,death)
                 position=next_cursor if next_cursor is not None else request_cursor
                 self._schedule_success(c,source,bool(rows) or bool(pre_epoch+undated+late+future),request_cursor,next_cursor,stamp)
-                c.execute('UPDATE q_recent_sources SET provider_cursor=?,last_page=?,last_observed=?,attempt_token=NULL,attempt_start=NULL,pre_epoch_skipped=pre_epoch_skipped+?,undated_skipped=undated_skipped+?,late_skipped=late_skipped+?,future_skipped=future_skipped+?,accepted_rows=accepted_rows+?,unavailable_since=NULL,provider_rejects=0,rearms=0 WHERE did=?',(position,json.dumps(page,sort_keys=True),iso(stamp),pre_epoch,undated,late,future,len(accepted),source))
+                saved = dict(page, survey_digest=survey_digest) if survey_digest else page
+                c.execute('UPDATE q_recent_sources SET provider_cursor=?,last_page=?,last_observed=?,attempt_token=NULL,attempt_start=NULL,pre_epoch_skipped=pre_epoch_skipped+?,undated_skipped=undated_skipped+?,late_skipped=late_skipped+?,future_skipped=future_skipped+?,accepted_rows=accepted_rows+?,unavailable_since=NULL,provider_rejects=0,rearms=0 WHERE did=?',(position,json.dumps(saved,sort_keys=True),iso(stamp),pre_epoch,undated,late,future,len(accepted),source))
                 followed=previous is not None and previous.get('next') is not None and previous['next']==request_cursor and previous['next']!=previous['request']
                 overlap=len(rows)-len(fresh)+len(duplicates)
                 evidence=None
@@ -985,6 +1039,10 @@ class RecentStore(Store):
                     else:
                         c.execute("UPDATE q_recent_sources SET boot_phase='refused',boot_reason='bootstrap_refused:premature_head',history_streak=0 WHERE did=?",(source,))
                 else:c.execute('UPDATE q_recent_sources SET history_streak=? WHERE did=?',(streak,source))
+                if survey_encounter is not None:
+                    self._survey_receipt(c, 'page', survey_encounter, source=source,
+                                         inserted=len(accepted), late=survey_late or {},
+                                         coverage_candidate=coverage_candidate)
                 self.caps(c,scan=False)
                 if death:death('before_recent_ingest_commit')
                 c.commit()
@@ -1061,6 +1119,7 @@ class RecentStore(Store):
     def _record_gap(self,c,start,end,reason):
         start,end=iso(clock(start)),iso(clock(end))
         if start>=end or reason not in ('ingest_paused','source_unavailable','cursor_reset','maintenance','unknown','warmup','observed_then_lost'):raise ValueError('invalid bounded gap')
+        self._survey_receipt(c, 'gap', end, start=start, end=end, reason=reason)
         start=max(start,db.get_meta(c,'q:recent_start'))
         if start>=end:return
         # Same-reason overlapping or touching intervals merge into one row.
@@ -1091,6 +1150,23 @@ class RecentStore(Store):
                 self.recover(c);c.execute('BEGIN IMMEDIATE')
                 self._record_gap(c,start,end,reason);c.commit()
             finally:c.close()
+
+    def survey_pause(self, now, *, paused):
+        """Persist the outage boundary independently of outbox delivery."""
+        stamp = iso(clock(now))
+        key = 'q:recent_survey_paused_since'
+        with closing(connect(self.state, readonly=True)) as c:
+            if (db.get_meta(c, key) is not None) == paused:
+                return
+        with lock(self.root), closing(connect(self.state)) as c, c:
+            self.recover(c)
+            c.execute('BEGIN IMMEDIATE')
+            previous = db.get_meta(c, key)
+            if paused and previous is None:
+                db.set_meta(c, key, stamp)
+            elif not paused and previous is not None and stamp > previous:
+                self._record_gap(c, previous, stamp, 'ingest_paused')
+                c.execute('DELETE FROM meta WHERE key=?', (key,))
 
     def advance_day(self,now):
         """Finite daily orchestration; existing journals own each transition.

@@ -405,3 +405,37 @@ def test_directory_profile_search_normalizes_unicode_and_escapes_metadata(store)
         assert html.escape(literal).encode() in body
     assert ('x' * 1025).encode() not in body
     assert b'Unavailable' in get(h, '/labelers?' + urlencode({'q': B}))[2]
+
+
+def test_directory_links_only_to_available_longitudinal_view(store, monkeypatch, tmp_path):
+    from labelwatch.longitudinal import Survey
+
+    monkeypatch.setenv('LABELWATCH_LONGITUDINAL_SURVEY', '1')
+    path = tmp_path / 'survey.sqlite'
+    identity = Survey.initialize(path)
+    monkeypatch.setenv('LABELWATCH_SURVEY_DB', str(path))
+    monkeypatch.setenv('LABELWATCH_SURVEY_ID', identity)
+    query = urlencode({'did': A})
+    _, h = site(store)
+    assert b'Observation history' not in get(h, '/labelers?' + urlencode({'q': A}))[2]
+    assert get(h, '/survey?' + query)[0] == 503
+
+    survey = Survey(path)
+    survey.deliver([{'epoch': store.frontier()['acquisition']['generation_id'], 'seq': 1,
+                     'source': A, 'at': NOW.isoformat(), 'kind': 'page', 'established': True,
+                     'late': {'2026-09-02': 3}}], now=NOW)
+    overview = json.loads(get(h, '/survey')[2])
+    assert overview['months'][0]['observed_labelers'] == 1
+    assert overview['months'][0]['coverage_seconds'] == 0
+    assert b'Labeler ecosystem history' in get(h, '/survey', 'text/html')[2]
+    body = get(h, '/labelers?' + urlencode({'q': A}))[2]
+    assert b'Observation history' in body and b'/survey?did=' in body
+    status_code, _, body = get(h, '/survey?' + query, 'text/html')
+    assert status_code == 200
+    assert b'2026-09-02' in body and b'Coverage on the authored dates remains unknown.' in body
+    assert b'provider_key' not in body
+    import recent_publish
+    recent_publish.write_status(store, {'survey': {'status': 'unavailable'}}, now=NOW)
+    assert b'Survey recording unavailable' in get(h, '/survey?' + query, 'text/html')[2]
+    assert get(h, '/survey?' + query + '&before=2600-01-01')[0] == 400
+    assert get(h, '/survey?' + query + '&before=1900-01-01')[0] == 400

@@ -19,7 +19,7 @@ def _search_text(value):
     return normalize('NFC', value.casefold())
 
 
-def directory_html(seed, sources, profiles, query, sort, page, *, roster_available, seed_available):
+def directory_html(seed, sources, profiles, query, sort, page, *, roster_available, seed_available, survey_available=False):
     roster = {did: {} for did in seed}
     roster.update((row['did'], row) for row in sources)
     needle = _search_text(query.lstrip('@'))
@@ -56,17 +56,21 @@ def directory_html(seed, sources, profiles, query, sort, page, *, roster_availab
             identity += f'<br><span class="nz-muted">@{_esc(handle)}</span>'
         if name != did:
             identity += f'<br><small>{_esc(did)}</small>'
+        if survey_available:
+            link = '/survey?' + urlencode({'did': did})
+            identity += f'<br><a href="{_esc(link)}">Observation history</a>'
         description = metadata.get('description') or 'Unavailable'
         rows.append(
             f'<tr><th scope="row">{identity}</th><td>{_esc(description)}</td>'
             f'<td>{_esc(status)}</td><td>{_esc(reachability)}</td><td>{_esc(_when(poll) if poll else "Unknown")}</td></tr>'
         )
+    survey_link = '<p><a href="/survey">Ecosystem history</a></p>' if survey_available else ''
     options = ''.join(
         f'<option value="{key}"{" selected" if sort == key else ""}>{label}</option>'
         for key, label in SORTS.items()
     )
     body = (
-        '<h1>Labeler directory</h1><p>Known public ATProto labelers. Open a labeler to see its Bluesky profile.</p>'
+        f'<h1>Labeler directory</h1>{survey_link}<p>Known public ATProto labelers. Open a labeler to see its Bluesky profile.</p>'
         '<p>Collection status describes Labelwatch’s attempts. An accepted poll can return an empty page.</p>'
         '<form action="/labelers"><label>Search name, handle, DID, or description'
         f'<input name="q" value="{_esc(query)}" maxlength="256"></label>'
