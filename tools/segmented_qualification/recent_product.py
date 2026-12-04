@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlencode
 
 from labelwatch.labeler_directory import SORTS, directory_html
-from labelwatch.longitudinal import SURVEY_FILE, Survey, enabled as survey_enabled, survey_html
+from labelwatch.longitudinal import configured as survey_configured, enabled as survey_enabled, survey_html
 from labelwatch.ingest import _is_valid_did
 from labelwatch.recent_observations import (Limits, RecentObservations, Refused, account_html, timestamp, iso,
                                             landing_html, about_html, previous_epoch_html, lookup_refusal_html,
@@ -208,7 +208,7 @@ def handler(product, *, resolver=None, status=None):
             seed_available = False
 
     root = getattr(getattr(product.provider, "store", None), "root", None)
-    survey = Survey(root / SURVEY_FILE) if root is not None and survey_enabled() else None
+    survey = survey_configured(root) if root is not None and survey_enabled() else None
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -302,15 +302,19 @@ def handler(product, *, resolver=None, status=None):
                                               survey_available=survey is not None and survey.available()), "text/html")
 
         def survey(self, args):
-            if set(args) - {"did", "before"} or not _is_valid_did(args.get("did", "")):
+            source = args.get("did")
+            if set(args) - {"did", "before", "month_before"} or (
+                    source is not None and not _is_valid_did(source)) or ("before" in args and not source):
                 raise Refused("invalid_survey_request")
             before = date.fromisoformat(args["before"]) if "before" in args else None
+            month = date.fromisoformat(args["month_before"]) if "month_before" in args else None
             if survey is None:
                 self.respond(404, {"error": "survey_not_enabled"})
                 return
             try:
                 now = product.now()
-                view = survey.read(args["did"], now=now, before=before)
+                view = (survey.monthly(None, now=now, before=month) if source is None else
+                        survey.read(source, now=now, before=before, months_before=month))
             except (OSError, RuntimeError, sqlite3.Error):
                 if self.wants_html():
                     self.respond(503, refusal_html("survey_evidence_unavailable"), "text/html")
@@ -319,7 +323,15 @@ def handler(product, *, resolver=None, status=None):
                 return
             cached, _ = site.cached_status()
             survey_status = (cached or {}).get("survey", {}).get("status")
-            if survey_status == "unavailable":
+            from recent_survey import pending_count
+            try:
+                pending = pending_count(product.provider.store)
+            except (OSError, RuntimeError, sqlite3.Error):
+                pending = None
+            view["pending_receipts"] = pending
+            if pending:
+                survey_status = "pending"
+            if survey_status in {"unavailable", "pending"}:
                 view["recording_status"] = "unavailable"
             elif (now-timestamp(view["last_recorded_round"])).total_seconds() > 2*site.collect_cadence:
                 view["recording_status"] = "stale"

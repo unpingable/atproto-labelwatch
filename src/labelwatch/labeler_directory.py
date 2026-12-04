@@ -64,12 +64,13 @@ def directory_html(seed, sources, profiles, query, sort, page, *, roster_availab
             f'<tr><th scope="row">{identity}</th><td>{_esc(description)}</td>'
             f'<td>{_esc(status)}</td><td>{_esc(reachability)}</td><td>{_esc(_when(poll) if poll else "Unknown")}</td></tr>'
         )
+    survey_link = '<p><a href="/survey">Ecosystem history</a></p>' if survey_available else ''
     options = ''.join(
         f'<option value="{key}"{" selected" if sort == key else ""}>{label}</option>'
         for key, label in SORTS.items()
     )
     body = (
-        '<h1>Labeler directory</h1><p>Known public ATProto labelers. Open a labeler to see its Bluesky profile.</p>'
+        f'<h1>Labeler directory</h1>{survey_link}<p>Known public ATProto labelers. Open a labeler to see its Bluesky profile.</p>'
         '<p>Collection status describes Labelwatch’s attempts. An accepted poll can return an empty page.</p>'
         '<form action="/labelers"><label>Search name, handle, DID, or description'
         f'<input name="q" value="{_esc(query)}" maxlength="256"></label>'

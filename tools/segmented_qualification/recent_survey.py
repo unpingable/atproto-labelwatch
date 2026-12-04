@@ -1,67 +1,99 @@
-"""Read existing recent-store evidence and persist an opt-in survey batch."""
+"""Deliver the rolling store's ordered survey receipts to the durable database."""
 
+import argparse
 from contextlib import closing
 from datetime import datetime, timezone
-from hashlib import sha256
 import json
-import re
 import sqlite3
-import time
-from urllib.parse import urlsplit
 
-from labelwatch.longitudinal import MAX_PAGES, PAGE_SIZE, SURVEY_FILE, Survey
-from recent_storage import connect
+from labelwatch.longitudinal import BATCH_SIZE, INITIAL_BUDGET, Survey, configured, database_path
+from recent_storage import RecentStore, connect, db, lock
 
 
-def _failure_kind(reason):
-    if reason is None:
-        return None
-    if reason == 'labeler endpoint unresolved':
-        return 'endpoint_unresolved'
-    if reason == 'gaierror':
-        return 'dns_error'
-    if reason in ('TimeoutError', 'collector deadline exceeded'):
-        return 'request_deadline'
-    if re.fullmatch(r'provider status [1-5][0-9]{2}', reason):
-        return reason.replace(' ', '_')
-    return 'other_or_unknown'
+class SurveyContinuityError(RuntimeError):
+    """A producer or survey copy would omit or reuse acknowledged receipts."""
 
 
-def snapshot(store, attempted):
+def _exists(c):
+    return c.execute("SELECT 1 FROM sqlite_master WHERE name='q_recent_survey_outbox'").fetchone()
+
+
+def pending(store, limit=BATCH_SIZE):
     with closing(connect(store.state, readonly=True)) as c:
-        c.execute('PRAGMA busy_timeout=50')
-        deadline = time.monotonic() + 0.25
-        c.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
-        c.execute('BEGIN')
-        store.require(c)
+        if not _exists(c):
+            return []
+        return [{**json.loads(payload), 'seq': seq} for seq, payload in c.execute(
+            'SELECT seq,payload FROM q_recent_survey_outbox ORDER BY seq LIMIT ?', (limit,))]
+
+
+def pending_count(store):
+    with closing(connect(store.state, readonly=True)) as c:
+        return c.execute('SELECT count(*) FROM q_recent_survey_outbox').fetchone()[0] if _exists(c) else 0
+
+
+def drain(store, survey, *, now=None):
+    """Write the projection first. An interrupted acknowledgement is replayable."""
+    with closing(connect(store.state, readonly=True)) as c:
         epoch = store.acquisition(c)['generation_id']
-        gaps = c.execute('SELECT start,end,reason FROM q_recent_gaps LIMIT 129').fetchall()
-        overflow = c.execute("SELECT value FROM meta WHERE key='q:recent_gap_overflow'").fetchone()
-        sources = {}
-        for did, phase, endpoint, unavailable, reason in c.execute('''SELECT did, boot_phase, endpoint,
-                unavailable_since IS NOT NULL,last_failure_reason FROM q_recent_sources
-                WHERE did IN (SELECT value FROM json_each(?))''', (json.dumps(sorted(attempted)),)):
-            host = urlsplit(endpoint).hostname if endpoint else None
-            key = sha256((epoch + '\n' + host.rstrip('.')).encode()).hexdigest() if host else None
-            sources[did] = {'phase': phase, 'provider_key': key, 'unavailable': bool(unavailable),
-                            'failure_kind': _failure_kind(reason) if unavailable else None}
-    return {'epoch': epoch, 'sources': sources, 'gaps': gaps,
-            'gap_overflow': overflow is not None and overflow[0] == '1'}
+        current = int(db.get_meta(c, 'q:recent_survey_seq') or 0)
+        first = (c.execute('SELECT min(seq) FROM q_recent_survey_outbox').fetchone()[0]
+                 if _exists(c) else None)
+    frontier = survey.frontier(epoch)
+    if frontier > current or frontier < (first-1 if first is not None else current):
+        raise SurveyContinuityError('rolling and survey receipt frontiers disagree; reconcile the database copies')
+    batch = pending(store)
+    if batch:
+        used = survey.path.stat().st_size if survey.path.exists() else 0
+        store.admit_reserves(need=max(INITIAL_BUDGET, used)+8*1024*1024, paths=(survey.path.parent,))
+        survey.deliver(batch, now=now or datetime.now(timezone.utc))
+        with lock(store.root), closing(connect(store.state)) as c, c:
+            store.require(c)
+            c.execute('DELETE FROM q_recent_survey_outbox WHERE seq<=?', (batch[-1]['seq'],))
+    left = pending_count(store)
+    size = survey.path.stat().st_size if survey.path.exists() else 0
+    return {'status': 'pending' if left else 'recorded', 'pending_receipts': left,
+            'database_bytes': size, 'above_initial_budget': size > INITIAL_BUDGET}
 
 
-def record_round(store, result, pages, *, now=lambda: datetime.now(timezone.utc)):
-    """Survey failures are reported independently after rolling collection has committed."""
-    try:
-        collection = result['collection']
-        refusals = [row['source'] for row in collection['results']
-                    if row['source'] and row['status'] == 'refused']
-        attempted = {page['source'] for page in pages} | set(refusals)
-        # Account for a full database and statement rollback pages of a fresh
-        # survey even though most passes write only a small batch.
-        store.admit_reserves(need=2*MAX_PAGES*PAGE_SIZE + 1024*1024, paths=(store.root,))
-        evidence = snapshot(store, attempted)
-        stamp = now()
-        Survey(store.root / SURVEY_FILE).record(stamp, pages, refusals, evidence)
-        return {'status': 'recorded', 'observed_pages': len(pages), 'source_refusals': len(refusals)}
-    except (OSError, RuntimeError, ValueError, sqlite3.Error):
-        return {'status': 'unavailable'}
+def prepare_rollback(store):
+    with lock(store.root), closing(connect(store.state)) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        store.require(c)
+        if _exists(c):
+            if c.execute('SELECT 1 FROM q_recent_survey_outbox LIMIT 1').fetchone():
+                raise RuntimeError('drain survey receipts before rollback')
+            c.execute('DROP TABLE q_recent_survey_outbox')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--store', required=True, help='exact stopped predecessor for migration, or current store')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--initialize', metavar='DB', help='create a new durable survey and print its UUID')
+    modes.add_argument('--prepare-rollback', action='store_true',
+                       help='after draining, remove empty schema for pre-survey code; keep receipt sequence')
+    args = parser.parse_args()
+    store = RecentStore(args.store)
+    if args.initialize:
+        path = database_path(store.root, args.initialize)
+        store.admit_reserves(need=INITIAL_BUDGET, paths=(path.parent,))
+        print(json.dumps({'survey_id': Survey.initialize(path)}))
+        return
+    survey = configured(store.root)
+    store.survey_receipts = True
+    while True:
+        status = drain(store, survey)
+        if status['pending_receipts'] == 0:
+            store.survey_pause(datetime.now(timezone.utc).isoformat(), paused=False)
+            status = drain(store, survey)
+            if args.prepare_rollback:
+                prepare_rollback(store)
+            with closing(connect(store.state, readonly=True)) as c:
+                epoch = store.acquisition(c)['generation_id']
+            status.update(acquisition_epoch=epoch, acknowledged_through=survey.frontier(epoch))
+            print(json.dumps(status, sort_keys=True))
+            return
+
+
+if __name__ == '__main__':
+    main()

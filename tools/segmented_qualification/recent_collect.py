@@ -5,13 +5,15 @@ by the store. This command
 does not create a store, rotate owners or enable a service. Existing RecentStore enrollment/maintenance admission remains required.
 """
 import argparse
+from datetime import datetime, timezone
 import json
+import sqlite3
 
 import os
 import sys
 import time
 
-from labelwatch.longitudinal import enabled as survey_enabled
+from labelwatch.longitudinal import SurveyIdentityError, configured as survey_configured, enabled as survey_enabled
 from labelwatch.recent_collector import Collector, HTTPTransport, Limits, STORE_HOLD
 
 HOLD_EXIT = 75
@@ -50,16 +52,31 @@ def main(argv=None):
     # per-source state, listed in the JSON). Exit 75 for the daily owner hold.
     # Exit 1 for whole-round failure: store refused (open, reserve, recovery) or
     # nothing was attempted before the deadline.
+    survey = None
+    survey_status = None
     try:
         store = RecentStore(args.store)
         # Refuse the current filesystem reserve before discovery, requests or
         # bootstrap metadata writes; policy parsing alone is not admission.
         store.check_capacity()
-        survey_pages = [] if survey_enabled() else None
+        if survey_enabled():
+            from recent_survey import SurveyContinuityError, drain, pending_count
+            survey = survey_configured(store.root)
+            try:
+                survey_status = drain(store, survey)
+            except (SurveyContinuityError, SurveyIdentityError):
+                survey_status = {'status': 'unavailable', 'pending_receipts': pending_count(store)}
+                raise
+            except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                survey_status = {'status': 'unavailable', 'pending_receipts': pending_count(store)}
+            if pending_count(store) >= 7680:
+                store.survey_pause(datetime.now(timezone.utc).isoformat(), paused=True)
+                raise RuntimeError('survey_outbox_full')
+            store.survey_pause(datetime.now(timezone.utc).isoformat(), paused=False)
         with HTTPTransport() as transport:
             collector=Collector(store,transport,limits=limits(),sleep=time.sleep,
                                 stale_seconds=_env_seconds('LABELWATCH_RECENT_STALE_SECONDS',60,3600),
-                                survey_pages=survey_pages)
+                                survey=survey is not None)
             result=collector.run_round(discover=args.discover)
             round_info = result['collection'].get('round', {})
             if args.discover and round_info.get('status') == 'ran' and not round_info.get('store_hold'):
@@ -71,15 +88,16 @@ def main(argv=None):
                     print(f"Labeler profile refresh deferred: {type(exc).__name__}", file=sys.stderr)
     except Exception as exc:
         result = {'round': {'status': 'refused', 'reason': (str(exc) or type(exc).__name__)[:160]}}
+        if survey_status:
+            result['survey'] = survey_status
         print(json.dumps(result, sort_keys=True), flush=True)
         __import__('recent_publish').write_status_quietly(args.store, result)
         return 1
-    if survey_pages is not None:
+    if survey is not None:
         try:
-            from recent_survey import record_round
-            result['survey'] = record_round(store, result, survey_pages)
-        except Exception:
-            result['survey'] = {'status': 'unavailable'}
+            result['survey'] = drain(store, survey)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            result['survey'] = {'status': 'unavailable', 'pending_receipts': pending_count(store)}
     print(json.dumps(result,sort_keys=True),flush=True)
     __import__('recent_publish').write_status_quietly(args.store,result)  # /health reads <store>/STATUS.json
     round_=result['collection'].get('round',{})

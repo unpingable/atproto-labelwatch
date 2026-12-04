@@ -93,10 +93,10 @@ When the store is missing, emptied or unreadable:
   extent.
 
 The optional [longitudinal survey](deploy/README-recent.md#optional-longitudinal-survey)
-keeps bounded historical encounter aggregates under a separate retention policy.
-It describes provider-authored dates, local receipt times and known gap
-intervals independently. Its retained evidence does not enter the rolling
-observation window.
+retains monthly encounter and coverage evidence by DID across acquisition
+epochs. Daily encounter aggregates expire after 180 days. The survey tracks
+provider-authored dates, local encounters and known coverage intervals
+independently. Its evidence stays outside the rolling observation window.
 
 The source roster seed only decides which labelers are enrolled; it can be
 re-applied and carries no observation history.
