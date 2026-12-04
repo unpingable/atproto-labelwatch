@@ -6,6 +6,7 @@ both limits while reading, and return bytes. ``discover`` returns an explicitly
 to the transport, never a guessed endpoint. Store methods are an atomic adapter
 contract, not a claim that legacy ingestion is wired to this collector.
 """
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 import json
@@ -287,17 +288,17 @@ class Collector:
         if floor is None:
             raise Refused('acquisition epoch unavailable')
         floor -= LATE_ALLOWANCE
-        deadline = self.monotonic()+self.limits.seconds
+        started = self.monotonic()
+        deadline = started+self.limits.seconds
+        fair_claim = getattr(self.store, 'collector_claim_fair_source', None)
         sweep = getattr(self.store, 'collector_sweep_attempts', None)
         lost = state['lost']
         lost.extend(self._store_call(sweep, self.now().isoformat(), self.stale_seconds) if sweep else [])
         results, probes, capped, held = state['results'], {}, 0, None
-        # Reserved share: at least ceil(attempts/3) of a tick's attempts are claimed
-        # for bootstrapping sources. The store orders that claim in-progress first
-        # (most probes used), then unstarted round-robin, so a source mid-search
-        # keeps its priority across ticks. Only share claims count toward the share.
-        # Sources that hit the per-tick probe cap or failed this tick are excluded.
-        attempts, probe_attempts, excluded = 0, 0, set()
+        # Bootstrap gets first refusal on roughly one third of general claims.
+        # A reserved retry or catch-up turn neither earns nor consumes a probe
+        # turn. The store prioritizes in-progress searches over unstarted sources.
+        general_attempts, probe_attempts, excluded = 0, 0, set()
         slots, waits = self.limits.pages, 0
         while slots > 0:
             # A wait for spacing does not use a page slot; waits are bounded too.
@@ -316,12 +317,19 @@ class Collector:
                 break
             item, shared = None, False
             extra = {'exclude': sorted(excluded)} if excluded else {}
-            if probe_attempts*3 < attempts+1:
-                item = self._store_call(self.store.collector_claim_source, limit=self.limits.sources, observed_at=stamp.isoformat(),
-                                                         probing=True, **extra)
-                shared = item is not None
-            if item is None:
-                item = self._store_call(self.store.collector_claim_source, limit=self.limits.sources,observed_at=stamp.isoformat(), **extra)
+            prefer_probe = probe_attempts*3 < general_attempts+1
+            if fair_claim:
+                item = self._store_call(fair_claim, limit=self.limits.sources, observed_at=stamp.isoformat(),
+                                        probing=prefer_probe, **extra)
+                shared = item is not None and item['schedule']['class'] == 'bootstrap'
+            else:
+                if prefer_probe:
+                    item = self._store_call(self.store.collector_claim_source, limit=self.limits.sources,
+                                            observed_at=stamp.isoformat(), probing=True, **extra)
+                    shared = item is not None
+                if item is None:
+                    item = self._store_call(self.store.collector_claim_source, limit=self.limits.sources,
+                                            observed_at=stamp.isoformat(), **extra)
             if item is None:
                 # Nothing due (per-source spacing, quiet backoff): wait for the next
                 # due source if it falls inside this round's deadline, else stop.
@@ -334,6 +342,7 @@ class Collector:
                 self.sleep(wait)
                 slots, waits = slots+1, waits+1
                 continue
+            schedule = item.get('schedule')
             item = source(item)
             source_state = self._store_call(self.store.collector_source_state, item['did'])
             resolved = _source_time(source_state.get('endpoint_resolved_at'))
@@ -347,15 +356,19 @@ class Collector:
                     break
                 continue
             capped = 0
-            attempts += 1
+            if schedule is None or schedule['class'] not in ('retry', 'catchup'):
+                general_attempts += 1
             if shared:
                 probe_attempts += 1
             if booting:
+                if schedule is not None:
+                    schedule = {'class': 'bootstrap'}
                 probes[item['did']] = probes.get(item['did'], 0)+1
                 if probes[item['did']] >= self.limits.bootstrap_probes:
                     excluded.add(item['did'])
             attempt = self._store_call(self.store.begin_source_attempt, item['did'], stamp.isoformat())
             state['attempt'] = (item['did'], attempt, stamp)
+            result_index = len(results)
             try:
                 if booting:
                     results.append(self._bootstrap(item, source_state, attempt, stamp, deadline, floor))
@@ -395,14 +408,33 @@ class Collector:
                 self._store_call(self.store.finish_source_attempt, item['did'], attempt, observed_at=end.isoformat(), reason=reason, **extra)
                 results.append({'source': item['did'], 'status': 'refused', 'reason': reason})
                 state['attempt'] = None
+            finally:
+                if schedule is not None and len(results) > result_index:
+                    results[result_index]['schedule'] = schedule
         summary = getattr(self.store, 'collector_bootstrap_summary', None)
         if held:
             results.append({'source': None, 'status': 'refused', 'scope': 'store', 'reason': held[:160]})
         attempted = [row for row in results if row['source'] is not None]
         round_status = 'refused' if held and not attempted else 'ran'
-        return {'attempted': len(attempted), 'deferred': len(rows)-len({row['source'] for row in attempted}), 'results': results,
-                'round': {'status': round_status, 'store_hold': held, 'lost_attempts': len(lost)}, 'refused_sources': [row['source'] for row in attempted if row['status'] == 'refused'],
-                'bootstrap': self._store_call(summary) if summary else None, 'coverage': 'unknown'}
+        report = {'attempted': len(attempted), 'deferred': len(rows)-len({row['source'] for row in attempted}), 'results': results,
+                  'round': {'status': round_status, 'store_hold': held, 'lost_attempts': len(lost)}, 'refused_sources': [row['source'] for row in attempted if row['status'] == 'refused'],
+                  'bootstrap': self._store_call(summary) if summary else None, 'coverage': 'unknown'}
+        if fair_claim:
+            pages = [row.get('result', {}) for row in attempted]
+            lag = Counter()
+            for page in pages:
+                lag.update(page.get('observation_lag', {}))
+            report['acquisition'] = {
+                'claims': dict(Counter(row['schedule']['class'] for row in attempted if 'schedule' in row)),
+                'useful_pages': sum(page.get('inserted', 0) > 0 for page in pages),
+                'inserted_observations': sum(page.get('inserted', 0) for page in pages),
+                'observation_lag': dict(lag),
+            }
+            pressure = getattr(self.store, 'collector_retry_pressure', None)
+            if pressure is not None:
+                report['acquisition']['due_retries'] = self._store_call(pressure, self.now().isoformat())
+            report['acquisition']['elapsed_seconds'] = round(self.monotonic()-started, 3)
+        return report
 
     def _endpoint_changed(self, item):
         """Persist our own DID resolution; True when the provider namespace changed.

@@ -6,6 +6,8 @@ claim survives retirement. This is not an enrollment/migration tool.
 """
 from __future__ import annotations
 import datetime as dt
+from bisect import bisect_right
+from collections import Counter
 from contextlib import closing
 import json
 import re
@@ -38,6 +40,27 @@ WAL_GATE_BACKOFF=30
 # Per-source request spacing (seconds), enforced by every claim, probes included.
 SOURCE_MIN_INTERVAL=1
 SCHEDULER_POLICY={'warm_seconds':1,'quiet_seconds':30,'failure_base_seconds':30,'failure_max_seconds':900,'failure_counter_max':6,'hot_streak_max':4}
+FAIR_CYCLE = 8
+# Classify only a committed, still-current continuation. A historical page
+# contains exclusively dated rows skipped at the epoch or 48-hour floors.
+CATCHUP_SOURCE = """
+CASE WHEN hot=1 AND boot_phase='established' AND provider_cursor IS NOT NULL
+          AND json_valid(last_page)
+     THEN json_extract(last_page,'$.next')=provider_cursor
+          AND json_extract(last_page,'$.request') IS NOT provider_cursor
+          AND json_type(last_page,'$.hashes')='array'
+          AND json_array_length(last_page,'$.hashes')=0
+          AND json_type(last_page,'$.skipped')='array'
+          AND COALESCE(json_extract(last_page,'$.skipped[0]'),0)
+              + COALESCE(json_extract(last_page,'$.skipped[2]'),0)>0
+          AND COALESCE(json_extract(last_page,'$.skipped[1]'),0)=0
+          AND COALESCE(json_extract(last_page,'$.skipped[3]'),0)=0
+     ELSE 0 END
+"""
+RETRY_SOURCE = "(failures>0 AND (boot_phase='established' OR provider_cursor IS NOT NULL))"
+LAG_BOUNDARIES_SECONDS = (0, 60, 600, 3600, 21600, 86400)
+LAG_BANDS = ('negative', '0_to_60s', '1_to_10m', '10_to_60m', '1_to_6h',
+             '6_to_24h', '24h_or_more')
 # Sources that cannot start resolving get an hourly recovery probe at the
 # existing failure counter ceiling. Existing continuations keep normal backoff.
 UNSTARTED_RESOLUTION_RETRY_SECONDS = 3600
@@ -71,6 +94,12 @@ def clock(value):
 
 def iso(value):
     return value.isoformat(timespec='microseconds').replace('+00:00', 'Z')
+
+
+def _source_ready_at(next_due,last_request):
+    backoff=clock(next_due) if next_due else EPOCH
+    spacing=clock(last_request)+dt.timedelta(seconds=SOURCE_MIN_INTERVAL) if last_request else EPOCH
+    return max(backoff,spacing)
 
 
 PREDECESSOR_KEY = 'q:recent_predecessor'
@@ -597,11 +626,26 @@ class RecentStore(Store):
         try:
             self.require(c);best=None
             for next_due,last in c.execute("SELECT next_due,last_request FROM q_recent_sources WHERE boot_phase!='refused'"):
-                due=max(clock(next_due) if next_due else EPOCH,
-                        clock(last)+dt.timedelta(seconds=SOURCE_MIN_INTERVAL) if last else EPOCH)
+                due=_source_ready_at(next_due,last)
                 best=due if best is None or due<best else best
             return None if best is None else iso(best)
         finally:c.close()
+
+    def collector_retry_pressure(self,observed_at):
+        stamp=clock(observed_at)
+        with closing(connect(self.state,readonly=True)) as c:
+            self.require(c)
+            rows=c.execute("SELECT next_due,last_request FROM q_recent_sources WHERE boot_phase!='refused' AND "
+                           +RETRY_SOURCE)
+            count,oldest=0,None
+            for next_due,last_request in rows:
+                ready=_source_ready_at(next_due,last_request)
+                if ready<=stamp:
+                    count+=1
+                    if next_due and (oldest is None or ready<oldest):
+                        oldest=ready
+            return {'sources':count,'oldest_lateness_seconds':
+                    round((stamp-oldest).total_seconds(),3) if oldest is not None else None}
 
     def collector_source_status(self,limit):
         """Per-source bootstrap disclosure rows for the product (bounded listing)."""
@@ -753,13 +797,12 @@ class RecentStore(Store):
             return row[0]
         finally:c.close()
 
-    def collector_claim_source(self,limit=2048,observed_at=None,probing=False,exclude=()):
-        """Claim the next due source, or None. Due re-arms are restored first.
+    def collector_claim_fair_source(self,limit=2048,observed_at=None,probing=False,exclude=()):
+        """Claim one work-conserving turn from the persisted acquisition cycle."""
+        return self.collector_claim_source(limit, observed_at, probing, exclude, fair=True)
 
-        probing=True claims only a cursorless bootstrapping source: in-progress
-        ('probing', most probes used first) before 'unstarted' (round-robin), so a
-        source mid-search keeps priority across ticks. exclude: dids this tick has
-        capped or seen fail (bounded by the roster)."""
+    def collector_claim_source(self,limit=2048,observed_at=None,probing=False,exclude=(),*,fair=False):
+        """Claim the next due source. A fair claim treats probing as a preference."""
         exclude=sorted(set(exclude))
         if len(exclude)>limit or any(not isinstance(d,str) or len(d.encode())>1024 for d in exclude):raise ValueError('claim exclusion bound')
         if not 0<limit<=2048:raise ValueError('source claim bound')
@@ -768,51 +811,86 @@ class RecentStore(Store):
             try:
                 self.recover(c);c.execute('BEGIN IMMEDIATE')
                 if c.execute('SELECT COUNT(*) FROM q_recent_sources').fetchone()[0]>limit:raise RuntimeError('source enrollment ceiling')
-                stamp=iso(clock(observed_at or db.get_meta(c,'q:recent_clock')))
-                # Bounded re-arm of a provider_rejects refusal: one more attempt
-                # (provider_rejects one short of the cap), probe budget kept.
+                claim_time=clock(observed_at or db.get_meta(c,'q:recent_clock'))
+                stamp=iso(claim_time)
+                # Re-arm a bounded provider refusal without extending its budgets.
                 c.execute("""UPDATE q_recent_sources SET rearms=rearms+1,rearm_at=NULL,boot_reason=NULL,
                     provider_rejects=?,next_due=?,boot_phase=CASE WHEN provider_cursor IS NOT NULL OR boot_at IS NOT NULL THEN 'established'
                     WHEN boot_lo IS NOT NULL THEN 'probing' ELSE 'unstarted' END
                     WHERE boot_phase='refused' AND rearm_at IS NOT NULL AND rearm_at<=?""",
                     (BOOTSTRAP_POLICY['reject_attempts']-1,stamp,stamp))
-                spaced=iso(clock(stamp)-dt.timedelta(seconds=SOURCE_MIN_INTERVAL))
+                spaced=iso(claim_time-dt.timedelta(seconds=SOURCE_MIN_INTERVAL))
                 due=' AND (next_due IS NULL OR next_due<=?) AND (last_request IS NULL OR last_request<=?) AND did NOT IN (SELECT value FROM json_each(?))'
-                skip=json.dumps(exclude)
-                if probing:
-                    base="SELECT did,endpoint FROM q_recent_sources WHERE provider_cursor IS NULL"+due
-                    row=c.execute(base+" AND boot_phase='probing' ORDER BY boot_probes DESC,did LIMIT 1",(stamp,spaced,skip)).fetchone()
-                    previous=db.get_meta(c,'q:recent_last_probe') or ''
-                    # Never-failed unstarted sources before failing ones: unreachable
-                    # labelers cannot consume the share ahead of reachable ones.
-                    for healthy in ('failures=0','failures>0'):
-                        if row is not None:break
-                        sql=base+" AND boot_phase='unstarted' AND "+healthy
-                        row=c.execute(sql+' AND did>? ORDER BY did LIMIT 1',(stamp,spaced,skip,previous)).fetchone() or c.execute(sql+' ORDER BY did LIMIT 1',(stamp,spaced,skip)).fetchone()
-                    if row is None:c.commit();return None
-                    db.set_meta(c,'q:recent_last_probe',row['did'])
-                    self.caps(c,scan=False);c.commit();return dict(row)
-                streak=int(db.get_meta(c,'q:recent_hot_streak') or '0')
-                if not 0<=streak<=SCHEDULER_POLICY['hot_streak_max']:raise RuntimeError('scheduler streak bound')
-                def candidate(hot):
-                    key='q:recent_last_hot' if hot else 'q:recent_last_cold'
+                args=(stamp,spaced,json.dumps(exclude))
+                base="SELECT did,endpoint,next_due,last_request FROM q_recent_sources WHERE boot_phase!='refused'"+due
+
+                def rotate(sql, key):
                     previous=db.get_meta(c,key) or ''
-                    row=None
-                    # Sources without a current failure streak rotate first; failing
-                    # (backed-off, then due) sources only take the remaining slots.
-                    for healthy in ('failures=0','failures>0'):
-                        sql='SELECT did,endpoint FROM q_recent_sources WHERE '+('hot>0' if hot else 'hot=0')+" AND boot_phase!='refused' AND "+healthy+due
-                        row=c.execute(sql+' AND did>? ORDER BY did LIMIT 1',(stamp,spaced,skip,previous)).fetchone()
-                        if row is None:row=c.execute(sql+' ORDER BY did LIMIT 1',(stamp,spaced,skip)).fetchone()
-                        if row is not None:break
-                    return row,key
-                cold,cold_key=candidate(0);hot,hot_key=candidate(1)
-                choose_hot=hot is not None and (streak<SCHEDULER_POLICY['hot_streak_max'] or cold is None)
-                row,key=(hot,hot_key) if choose_hot else (cold,cold_key)
-                if row is None:c.commit();return None
-                db.set_meta(c,key,row['did'])
-                db.set_meta(c,'q:recent_hot_streak',str(min(SCHEDULER_POLICY['hot_streak_max'],streak+1) if choose_hot else 0))
-                self.caps(c,scan=False);c.commit();return dict(row)
+                    return (c.execute(sql+' AND did>? ORDER BY did LIMIT 1',(*args,previous)).fetchone()
+                            or c.execute(sql+' ORDER BY did LIMIT 1',args).fetchone())
+
+                def probe():
+                    sql=base+" AND provider_cursor IS NULL"
+                    key='q:recent_last_probe'
+                    row=c.execute(sql+" AND boot_phase='probing' ORDER BY boot_probes DESC,did LIMIT 1",args).fetchone()
+                    row=(row or rotate(sql+" AND boot_phase='unstarted' AND failures=0",key)
+                         or rotate(sql+" AND boot_phase='unstarted' AND failures>0",key))
+                    return (row,key,'bootstrap') if row is not None else None
+
+                def reserved(lane):
+                    key='q:recent_last_catchup'
+                    if lane=='retry':
+                        row=c.execute(base+' AND '+RETRY_SOURCE+' ORDER BY next_due,did LIMIT 1',args).fetchone()
+                        return (row,None,lane) if row is not None else None
+                    row=rotate(base+' AND failures=0 AND ('+CATCHUP_SOURCE+')',key)
+                    return (row,key,lane) if row is not None else None
+
+                def current():
+                    streak=int(db.get_meta(c,'q:recent_hot_streak') or '0')
+                    if not 0<=streak<=SCHEDULER_POLICY['hot_streak_max']:raise RuntimeError('scheduler streak bound')
+                    def candidate(hot):
+                        key='q:recent_last_hot' if hot else 'q:recent_last_cold'
+                        sql=base+(' AND hot>0' if hot else ' AND hot=0')
+                        if fair:
+                            sql+=' AND NOT '+RETRY_SOURCE
+                            if hot:
+                                sql+=' AND NOT COALESCE(('+CATCHUP_SOURCE+'),0)'
+                        row=rotate(sql+' AND failures=0',key) or rotate(sql+' AND failures>0',key)
+                        return row,key
+                    cold,cold_key=candidate(False)
+                    hot,hot_key=candidate(True)
+                    choose_hot=hot is not None and (streak<SCHEDULER_POLICY['hot_streak_max'] or cold is None)
+                    row,key=(hot,hot_key) if choose_hot else (cold,cold_key)
+                    if row is not None:
+                        db.set_meta(c,'q:recent_hot_streak',str(min(streak+1,SCHEDULER_POLICY['hot_streak_max']) if choose_hot else 0))
+                        return row,key,'current'
+                    return None
+
+                choice=None
+                if fair:
+                    turn=int(db.get_meta(c,'q:recent_fair_turn') or '0')
+                    if not 0<=turn<FAIR_CYCLE:raise RuntimeError('scheduler turn bound')
+                    if turn<2:
+                        choice=reserved(('retry','catchup')[turn])
+                    choice=(choice or (probe() if probing else None) or current()
+                            or reserved('catchup') or reserved('retry'))
+                else:
+                    choice=probe() if probing else current()
+                if choice is None:
+                    c.commit()
+                    return None
+                row,key,lane=choice
+                if key is not None:
+                    db.set_meta(c,key,row['did'])
+                item={'did':row['did'],'endpoint':row['endpoint']}
+                if fair:
+                    db.set_meta(c,'q:recent_fair_turn',str((turn+1)%FAIR_CYCLE))
+                    schedule={'class':lane}
+                    if lane=='retry' and row['next_due']:
+                        ready=_source_ready_at(row['next_due'],row['last_request'])
+                        schedule['retry_lateness_seconds']=round(max(0,(claim_time-ready).total_seconds()),3)
+                    item['schedule']=schedule
+                self.caps(c,scan=False);c.commit();return item
             finally:c.close()
 
     @staticmethod
@@ -858,15 +936,19 @@ class RecentStore(Store):
             c=connect(self.state)
             try:
                 self.recover(c);c.execute('BEGIN IMMEDIATE')
-                current=c.execute('SELECT provider_cursor,last_page,attempt_token,attempt_start FROM q_recent_sources WHERE did=?',(source,)).fetchone()
+                current=c.execute('SELECT provider_cursor,last_page,attempt_token,attempt_start,unavailable_since FROM q_recent_sources WHERE did=?',(source,)).fetchone()
                 if current is None:raise RuntimeError('source is not enrolled')
                 if current[2]!=attempt_token:raise RuntimeError('source attempt changed')
                 if current[3] and iso(stamp)<current[3]:raise RuntimeError('attempt clock regression')
                 previous=json.loads(current[1]) if current[1] else None
+                metrics={}
+                unavailable=clock(current[4]) if current[4] is not None else None
+                if unavailable is not None and unavailable<=stamp:
+                    metrics['recovery_latency_seconds']=round((stamp-unavailable).total_seconds(),3)
                 if previous==page:
                     self._schedule_success(c,source,False,request_cursor,next_cursor,stamp,force_quiet=True)
                     c.execute('UPDATE q_recent_sources SET attempt_token=NULL,attempt_start=NULL,unavailable_since=NULL WHERE did=?',(source,))
-                    c.commit();return {'inserted':0,'cursor':current[0],'replayed_page':True}
+                    c.commit();return {'inserted':0,'cursor':current[0],'replayed_page':True,**metrics}
                 if current[0]!=request_cursor:raise RuntimeError('provider continuation changed; page refused')
                 # Guard the full payload digest as well as canonical source hash.
                 # Within retained custody, normal identity lookup checks payload.
@@ -906,7 +988,16 @@ class RecentStore(Store):
                 c.commit()
                 if death:death('after_recent_ingest_commit')
                 self.flush(c)
-                return {'inserted':len(accepted),'accepted_ids':[x[0] for x in accepted],'duplicate_ids':duplicates,'cursor':position}
+                if accepted:
+                    lag=Counter()
+                    for _, row in accepted:
+                        authored=parse_utc(row[8])
+                        if authored is not None:
+                            seconds=(stamp-authored).total_seconds()
+                            lag[LAG_BANDS[bisect_right(LAG_BOUNDARIES_SECONDS,seconds)]]+=1
+                    metrics['observation_lag']=dict(lag)
+                return {'inserted':len(accepted),'accepted_ids':[x[0] for x in accepted],
+                        'duplicate_ids':duplicates,'cursor':position,**metrics}
             finally:c.close()
 
     def _check_archive_destination(self, destination):
