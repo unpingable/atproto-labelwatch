@@ -51,3 +51,6 @@ StandardOutput=journal
 StandardError=journal
 LogRateLimitIntervalSec=60s
 LogRateLimitBurst=20
+
+[Install]
+WantedBy=multi-user.target

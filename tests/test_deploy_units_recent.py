@@ -138,3 +138,10 @@ def test_docs_state_the_committed_roster_size():
     for name in ('README-recent.md', 'labelwatch-recent.env.example'):
         text = (DEPLOY / name).read_text()
         assert '~584' not in text and str(count) in text, name
+
+
+def test_product_is_enabled_at_boot():
+    """The public product must return after a reboot; a static unit cannot be enabled."""
+    unit = parse('labelwatch-recent-product.service')
+    assert unit['Install']['WantedBy'] == ['multi-user.target']
+    assert '/etc/labelwatch-recent-qualified-activation' in unit['Unit']['ConditionPathExists']
