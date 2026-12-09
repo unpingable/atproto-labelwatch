@@ -145,3 +145,9 @@ def test_product_is_enabled_at_boot():
     unit = parse('labelwatch-recent-product.service')
     assert unit['Install']['WantedBy'] == ['multi-user.target']
     assert '/etc/labelwatch-recent-qualified-activation' in unit['Unit']['ConditionPathExists']
+    assert '!/etc/labelwatch-operator-safe-hold' in unit['Unit']['ConditionPathExists']
+
+
+def test_rollback_removes_product_boot_link():
+    text = (DEPLOY / 'CUTOVER-PLAN.md').read_text()
+    assert 'systemctl disable --now labelwatch-recent-product.service' in text

@@ -298,7 +298,7 @@ systemctl enable --now labelwatch-recent-collect.timer labelwatch-recent-maintai
 
 The successor collect, maintain and product require hold ABSENT and activation PRESENT. Creating
 activation while held cannot start them. Overview and timers are intentionally ungated. Expected first hour: bootstrap of 580 sources; overview `warming_up`; facts API 503 `source_unavailable` until
-the first accepted page, then 200 `warming_up` for 30 days. Rollback: restore the shared hold under owner authority, disable/stop all three timers, and explicitly stop all four services (including in-flight collect, maintain and overview). Remove activation only under owner authority. Publish a held overview after work has stopped; restore held Caddy configuration and verify Facts API refusal. Keep legacy units masked. Retain the exact store/evidence if a public effect occurred; an old executable or custody restore does not undo effects.
+the first accepted page, then 200 `warming_up` for 30 days. Rollback: restore the shared hold under owner authority, disable/stop all three timers, disable the product service (`systemctl disable --now labelwatch-recent-product.service`, which removes its boot link), and explicitly stop all four services (including in-flight collect, maintain and overview). Remove activation only under owner authority. Publish a held overview after work has stopped; restore held Caddy configuration and verify Facts API refusal. Keep legacy units masked. Retain the exact store/evidence if a public effect occurred; an old executable or custody restore does not undo effects.
 
 ## 8. Website/API publication
 Caddy (`/home/jbeck/atproto/Caddyfile` on zone, served by the `caddy` docker container, `/var/www` mounted at `/srv/www`):
