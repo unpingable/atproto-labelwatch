@@ -126,9 +126,19 @@ def test_network_egress_rules():
     assert collect['IPAddressDeny'] == ['link-local multicast localhost 10.0.0.0/8 172.16.0.0/12 '
                                         '192.168.0.0/16 100.64.0.0/10 fc00::/7']
     assert collect['IPAddressAllow'] == ['127.0.0.53/32']
-    for name in ('labelwatch-recent-product.service', 'labelwatch-recent-overview.service',
-                 'labelwatch-recent-maintain.service'):
+    for name in ('labelwatch-recent-overview.service', 'labelwatch-recent-maintain.service'):
         assert parse(name)['Service']['IPAddressDeny'] == ['any'], name
+    product = parse('labelwatch-recent-product.service')['Service']
+    assert product['IPAddressDeny'] == ['link-local multicast 10.0.0.0/8 172.16.0.0/12 '
+                                        '192.168.0.0/16 100.64.0.0/10 fc00::/7']
+    assert product['IPAddressAllow'] == ['localhost']
+
+
+def test_product_enables_advertised_handle_lookup():
+    # The public /lookup form offers "Account DID or handle"; without --resolve-handles every
+    # handle answers 409. Production ran this way after the 2026-12-09 reboot.
+    exec_start = parse('labelwatch-recent-product.service')['Service']['ExecStart'][0]
+    assert '--resolve-handles' in exec_start.split()
 
 
 def test_docs_state_the_committed_roster_size():

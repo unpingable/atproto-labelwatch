@@ -6,8 +6,9 @@
 # per-source status) and must NOT be routed publicly. Caddy routes only /,
 # /about, /api, /previous-epoch, /account, /exports, /download, /lookup and
 # /instruments/*; /health stays loopback/operator-only.
-# Handle lookup is off: /lookup accepts DIDs only unless --resolve-handles is
-# added (outbound HTTPS to public.api.bsky.app; then drop IPAddressDeny below).
+# Handle lookup is on (--resolve-handles): /lookup resolves handles through
+# public.api.bsky.app, so the unit allows public egress and keeps private ranges denied.
+# The public form offers handle lookup; removing the flag breaks an advertised feature.
 [Unit]
 Description=Labelwatch recent observatory: read-only product (127.0.0.1:8431)
 ConditionPathExists=!/etc/labelwatch-operator-safe-hold
@@ -21,7 +22,7 @@ EnvironmentFile=/etc/labelwatch-recent.env
 WorkingDirectory=/opt/labelwatch/releases/REPLACE_WITH_RELEASE_SHA/source
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PYTHONPATH=/opt/labelwatch/releases/REPLACE_WITH_RELEASE_SHA/source/src:/opt/labelwatch/releases/REPLACE_WITH_RELEASE_SHA/source
-ExecStart=/opt/labelwatch/releases/REPLACE_WITH_RELEASE_SHA/venv/bin/python tools/segmented_qualification/recent_product.py --store ${LABELWATCH_RECENT_STORE} --port 8431 --window-days ${LABELWATCH_RECENT_WINDOW_DAYS} --stale-after-seconds 900
+ExecStart=/opt/labelwatch/releases/REPLACE_WITH_RELEASE_SHA/venv/bin/python tools/segmented_qualification/recent_product.py --store ${LABELWATCH_RECENT_STORE} --port 8431 --window-days ${LABELWATCH_RECENT_WINDOW_DAYS} --stale-after-seconds 900 --resolve-handles
 Restart=on-failure
 RestartSec=10
 TimeoutStartSec=30
@@ -43,7 +44,7 @@ LockPersonality=yes
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
-IPAddressDeny=any
+IPAddressDeny=link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
 IPAddressAllow=localhost
 UMask=0027
 ReadWritePaths=/REPLACE_WITH_ADMITTED_RECENT_ROOT
