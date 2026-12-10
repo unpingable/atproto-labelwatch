@@ -129,6 +129,62 @@ every other refusal needs an explicit operator rule, which does not exist.
   `collection.refused_sources`), and 1 only when the round was refused (store hold,
   deadline before any attempt, store open/reserve refusal).
 
+## Forward collection after initial observations
+
+Once a source has inserted observations in the epoch, ordinary polls at a
+committed continuation keep advancing through valid pages even when every row
+is filtered. The 16-page history cap remains during initial positioning for
+sources that have yet to insert observations. Each round still has a page and
+time budget, and the usual cursor validation and 48-hour authored-time filter
+apply. The observation count is per enrolled DID for the epoch. A changed
+resolved endpoint requires fresh bootstrap and still uses that DID's observation
+count once a new continuation is committed. Sources already probing or refused
+from a lost position require separate recovery.
+
+## Acquisition shares and measurement
+
+The collector persists an eight-claim cycle across scheduled rounds. The
+first turn is for a due retry of a previously established or positioned
+source, ordered by retry due time. The second is for historical catch-up,
+rotating among eligible sources by DID. The remaining six are general turns
+with the existing bootstrap preference and hot/cold scheduling. Reserved
+turns without eligible work and general turns without current work are
+work-conserving. With continuously due work in all classes, every eight
+admitted claims include a retry opportunity and a catch-up opportunity.
+This bound covers claim opportunities across ordinary rounds. Per-source
+spacing, backoff, maintenance holds, request deadlines and the number of
+eligible sources determine wall-clock service.
+
+The catch-up label is inferred from the last committed, advancing page
+at the source's current continuation. Every row on that page must have
+been rejected as older than the epoch floor or the 48-hour allowance.
+A page with usable current rows, undated rows, or future-dated rows remains
+in general scheduling. A catch-up source that returns useful data or
+reaches the end of the listing therefore changes classes on the next claim.
+The cycle position and catch-up selector use existing store metadata and
+the page evidence already present in v8 stores. The request, bootstrap,
+and round budgets retain their existing limits.
+
+Ordinary round JSON for enrolled sources includes the acquisition measurements below.
+
+| Field | Meaning |
+| --- | --- |
+| Per-attempt `schedule.class` | The selected scheduling class. A bootstrap request is described as bootstrap even when reached on a general turn. |
+| `schedule.retry_lateness_seconds` | Time from the retry's scheduled eligibility, including source spacing, to the claim. The measurement applies to selected retries with a recorded due timestamp. |
+| `acquisition.due_retries` | Pending eligible retry count and oldest measured lateness at the end of the round, including the eligible retries that were never selected. |
+| `result.recovery_latency_seconds` | Time from the recorded unavailable marker to a successful forward page commit that clears it, including a valid replay or empty response. It measures recovery of polling. |
+| `acquisition.useful_pages`, `inserted_observations` | Pages that inserted at least one record and the number of inserted records. Divide these by admitted round count or measured elapsed time to compare throughput. |
+| `acquisition.elapsed_seconds` | Monotonic elapsed time for the admitted collector loop and its round summary. |
+| `acquisition.observation_lag` | Histogram of acceptance time minus authored time for newly inserted dated rows, with lower-inclusive bands beginning at 0 s, 60 s, 10 m, 1 h, 6 h, and 24 h. The negative band represents source times ahead of local acceptance within the existing allowance. |
+
+Compare admitted periods using the same work and limits. Report store
+holds separately and include pending retry pressure with attempted-retry
+lateness. A successful poll with an empty or filtered page can restore
+reachability while the useful-page and observation counts stay at zero.
+Recovery and lag distributions describe successful page commits and
+inserted records respectively. Overdue or refused sources remain visible
+through the pending and refusal counts.
+
 ## Review r2 rulings (2026-10-08)
 
 * Order: a page reached by following the previous page's cursor that repeats rows
@@ -139,7 +195,7 @@ every other refusal needs an explicit operator rule, which does not exist.
   `id > x` filtering: for such providers only the head position is trusted. A provider
   that re-renders one label identity at a new id (Ozone current-state) can raise the
   flag falsely; the error is in the conservative direction.
-* Post-establishment history: 16 consecutive full pages whose rows were all pre-epoch
+* Historical post-establishment rule (superseded above): 16 consecutive full pages whose rows were all pre-epoch
   or late re-arm probing from the current position (`boot_lo`, probe budget applies);
   with the budget spent or a non-numeric position the source is
   `bootstrap_refused:premature_head`.
@@ -171,7 +227,7 @@ every other refusal needs an explicit operator rule, which does not exist.
   rows. If it returns at least as many (and at least 10), the provider caps pages:
   that size becomes the full-page size for the rest of the search. Cost: at most
   one extra probe per establishment (still under the 72 store cap).
-* History cap: after establishment, 16 consecutive pages of any size with zero
+* Historical history cap (superseded above): after establishment, 16 consecutive pages of any size with zero
   accepted rows (pre-epoch, late, undated or future) and an advancing cursor re-probe
   from the current position, or refuse `premature_head`. Only a page with accepted
   rows resets the count.

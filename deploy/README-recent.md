@@ -222,3 +222,122 @@ PYTHONPATH=src:. python tools/segmented_qualification/recent_roster.py \
 The exporter reads the bounded roster. It fails if the combined seed is too
 large for the next collector. Keep the last successful seed for recovery
 when the previous store is unavailable.
+
+
+## Optional longitudinal survey
+
+Set these variables in `/etc/labelwatch-recent.env`:
+
+```ini
+LABELWATCH_LONGITUDINAL_SURVEY=1
+LABELWATCH_SURVEY_DB=/ABSOLUTE/PERSISTENT/SURVEY-DIRECTORY/longitudinal.sqlite
+LABELWATCH_SURVEY_ID=<survey UUID>
+```
+
+Provision that directory outside the admitted rolling root. Make it owned by
+`labelwatch` with mode 0700, on a filesystem covered by the existing reserve
+policy. Before enabling collection, invoke the command under Survey handoff with the
+current rolling root and append `--initialize <absolute survey DB>`. Use the
+returned `survey_id` as `LABELWATCH_SURVEY_ID`. Keep the path and UUID when
+the rolling store changes. Store the UUID with the survey backup and
+deployment configuration. The writer refuses a missing or different survey
+database even on the first run of a new acquisition epoch. Add a collector
+unit drop-in with `ReadWritePaths=/ABSOLUTE/PERSISTENT/SURVEY-DIRECTORY` under
+`[Service]`. Keep the existing rolling-root write path. The product only
+needs read access. Reload systemd and restart the product service after
+changing its environment. When public serving is approved, add the exact
+`/survey` route to the public proxy allowlist.
+
+`/survey` serves monthly ecosystem counts. `/survey?did=<DID>` serves monthly
+and daily evidence for one labeler. The `month_before=YYYY-MM-01` parameter
+sets the exclusive end of a 36-month page. For a DID, `before=YYYY-MM-DD`
+independently pages the most recent 180 encounter days in 31-day windows.
+Both views serve HTML and JSON. Missing evidence returns HTTP 503.
+The directory links to the survey once it has committed evidence.
+
+Monthly counts and first/last successful observations have no automatic
+expiry. Dated interruptions and host changes remain in the survey database.
+Daily details expire after 180 UTC days. The projector updates the monthly
+and daily totals in the same transaction, so expiry never has to reconstruct
+the monthly totals. 64 MiB is a planning budget. Collection status exposes
+database bytes, whether they exceed that budget, and unacknowledged receipts.
+Survey delivery admits the existing reserve with separate SQLite journal
+headroom. Monitor growth and adjust storage before the filesystem reserve
+limits delivery. Back up the survey with a consistent SQLite snapshot and
+retain it under the same ownership as the survey. When restoring a rolling
+store and survey, reconcile receipt frontiers before resuming. A survey-only
+restore from before an acknowledged delivery may require a matching rolling
+snapshot. Acknowledged receipts are pruned, so the rolling store is not a
+reconstruction source for a lost survey.
+
+A receipt records successful validated acquisitions on the local HTTP
+encounter date, failed acquisitions at failure completion, and known
+collector gaps on their actual intervals. Successful bootstrap probes
+count as reachability evidence. Counts of accepted observations and delayed
+rows are separate. Delayed counts include validated rows older than the
+rolling authored-time allowance, including rows authored before the current
+epoch. They preserve the authored range independently of the encounter day
+or month. An adjacent page replay can still confirm reachability, with zero
+new delayed rows. Counts describe returned rows, not unique labels.
+The survey retains no label targets, values, cursors or provider hostnames.
+Private host fingerprints compare observed hosts across epochs. Public
+readers see change counts and dates. DID is the subject and acquisition
+epochs remain provenance.
+
+Coverage seconds sum spans of at most five minutes bracketed by two
+established successful acquisitions within the same epoch, with no
+intervening failure or endpoint reset. Known collector gaps are subtracted
+from these spans regardless of when they are recorded. Newly returned
+historical-only pages do not bracket current coverage. Receipts whose clock
+goes backwards retain their counts and mark an interruption of unknown
+clock order. A successful
+poll by itself contributes no coverage duration. Collection time before
+establishment, unbracketed time and coverage on a delayed row's authored
+date remain unknown. The ecosystem total is labeler-seconds summed across
+sources. Dated source intervals distinguish recorded failure from a day or more
+between successful acquisitions. A return follows a recorded acquisition
+failure. A reappearance
+means a new success at least 30 days after the preceding success. The
+absence of a successful acquisition in a month may reflect a collection
+gap, and absence alone gives no retirement verdict.
+
+Page receipts commit with the accepted rows and cursor. Failed attempts
+and collector gaps commit their receipts with their corresponding state
+changes. The projector applies ordered receipts and commits its frontier
+before acknowledging them. A restarted writer retries pending receipts.
+The normal collector drains up to two batches per round. A temporary
+delivery refusal shows up in collection status while acquisition can
+continue using the bounded outbox. The collector pauses before exhausting
+that outbox. SQLite work and lock waits have deadlines. The service timeout
+is the outer boundary for kernel I/O.
+
+### Survey handoff and rollback
+
+Stop the collector and maintenance writers on the predecessor. While they
+remain stopped, drain the exact old rolling store to the shared survey
+database before starting a successor or retiring the old store:
+
+```
+systemd-run --wait --pipe --uid=labelwatch --gid=labelwatch \
+  -p EnvironmentFile=/etc/labelwatch-recent.env \
+  -p Environment=PYTHONPATH=/opt/labelwatch/releases/<sha>/source/src:/opt/labelwatch/releases/<sha>/source \
+  /opt/labelwatch/releases/<sha>/venv/bin/python \
+  /opt/labelwatch/releases/<sha>/source/tools/segmented_qualification/recent_survey.py \
+  --store <exact predecessor rolling root>
+```
+
+The command exits successfully with `pending_receipts: 0` after delivery.
+Keep its `acquisition_epoch` and `acknowledged_through` in the epoch handoff
+record alongside a consistent snapshot made after the drain. A database
+snapshot taken before the drain shares the same survey UUID. After rollover,
+the UUID alone cannot detect such a stale restore. Verify the restored
+predecessor frontier against the handoff record before resuming a successor.
+An ordinary migration carries the producer state forward intact or starts a
+new acquisition epoch after that drain. Use the same survey database in both
+cases. When reverting to a release predating this survey schema, run the
+same command with `--prepare-rollback` while the writers are stopped. This
+removes the verified empty outbox table while preserving its sequence.
+Disable the survey flag for the older release and keep the durable survey
+database. For a later re-enable, use the original survey database. If there
+is a file from the earlier per-epoch survey prototype, retain it separately.
+The projector refuses to write the new schema into that prototype database.

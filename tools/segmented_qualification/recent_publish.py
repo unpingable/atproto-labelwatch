@@ -239,6 +239,8 @@ def write_status(store, round_result=None, now=None):
     if round_result is not None:
         round_ = (round_result.get('collection') or {}).get('round') or round_result.get('round') or {}
         status['round'] = {k: round_.get(k) for k in ('status', 'reason', 'store_hold') if k in round_}
+        if round_result.get('survey'):
+            status['survey'] = round_result['survey']
     data = json.dumps(status, sort_keys=True, ensure_ascii=False).encode() + b'\n'
     target = store.root / STATUS_NAME
     tmp = store.root / ('.status.tmp-%d' % os.getpid())
