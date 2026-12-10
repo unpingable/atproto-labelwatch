@@ -573,7 +573,7 @@ GAP_REASONS={'not_observed':'Acquisition had not begun; this interval was not ob
                                    'Unless that epoch\'s bounds were recorded, this is the widest interval it could cover, not a measured extent.')}
 
 
-def account_html(account):
+def account_html(account, *, handle_lookup=False, lookback_days=None):
     """Human account view over the same bounded, normalized public snapshot."""
     esc=lambda value:html.escape(str(value),quote=True)
     manifest,summary=account['manifest'],account['summary']
@@ -610,6 +610,7 @@ def account_html(account):
     filters+=select('action','Observation type',[('','All observations'),('application_observed','Applications'),('removal_observed','Removals'),('unknown_action','Unknown action')])
     filters+=select('target_kind','Subject type',[('','All subjects'),('account','Account'),('post','Posts')])
     expert=''.join('<tr>'+''.join('<td>'+esc(row.get(k,''))+'</td>' for k in ('observed_at','action','value','labeler_did','uri','sig'))+'</tr>' for row in rows)
+    lookback = f' data-lookback-days="{esc(lookback_days)}"' if lookback_days is not None else ''
     empty='<p>No observations were recorded in this interval. This does not establish that no labels exist.</p>'
     sections = []
     for kind, heading, scope in (
@@ -627,13 +628,14 @@ def account_html(account):
     return page_html('Recent label observations',
             '<h1>Recent label observations</h1><p class="account">'+esc(manifest['account'])+'</p><p>'+esc(when(manifest['interval']['start']))+' to '+esc(when(manifest['interval']['end']))+' (end exclusive).</p>'
             '<div class="cards">'+cards+'</div><p><strong>Current label state is unknown.</strong> A recorded application or removal does not establish whether a label is currently active.</p>'
-            '<section class="coverage"><h2>Observation coverage</h2><p>These are recorded observations, not a complete view of every source.</p>'+acquisition_content+gap_content+'</section>'
+            '<section class="coverage"'+lookback+'><h2>Observation coverage</h2><p>These are recorded observations, not a complete view of every source.</p>'+acquisition_content+gap_content+'</section>'
             '<details class="filters"><summary>Filter observations</summary><form action="/account">'+filters+'<button>Apply filters</button></form></details>'
             '<p><a href="'+esc(export)+'">Export this period</a> · Expires '+esc(when(manifest['expires_at']))+'.</p>'
             + ''.join(sections) +
             '<details><summary>Expert observation rows (normalized projection)</summary><p>Public label-record signatures are included when recorded; this view does not verify them. Internal probes and operational metadata are excluded.</p>'
             '<div class="table-wrap"><table><thead><tr><th>Observed</th><th>Action</th><th>Label</th><th>Labeler</th><th>Subject</th><th>Public signature</th></tr></thead><tbody>'+expert+'</tbody></table></div>'
-            '<pre>'+esc(json.dumps(rows,ensure_ascii=False,indent=2))+'</pre></details>')
+            '<pre>'+esc(json.dumps(rows,ensure_ascii=False,indent=2))+'</pre></details>'
+            + _account_form(handle_lookup=handle_lookup))
 
 
 # ---------------------------------------------------------------------------
@@ -769,10 +771,12 @@ def _number(value):
     return 'unknown' if value is None else f'{value:,}'
 
 
-def _account_form(interval=None):
+def _account_form(interval=None, *, handle_lookup=False):
+    label = 'Account DID or handle' if handle_lookup else 'Account DID'
+    placeholder = 'did:plc:… or name.bsky.social' if handle_lookup else 'did:plc:…'
     form = ('<section id="account" class="nz-panel"><h2>Look up an account</h2>'
-            '<form action="/lookup"><label>Account DID or handle<input name="account" required '
-            'placeholder="did:plc:… or name.bsky.social" size="34"></label>'
+            f'<form action="/lookup"><label>{label}<input name="account" required '
+            f'placeholder="{placeholder}" size="34"></label>'
             '<button name="days" value="7">Last 7 days</button>'
             '<button class="secondary" name="days" value="30">Full 30-day window</button></form>'
             '<p class="nz-muted">Shows observed label events for that account inside the window. '
@@ -802,7 +806,7 @@ def _exports_panel():
             '<p>' + EXPORT_BOUND_SENTENCE + '</p></section>')
 
 
-def landing_html(view, interval=None, error=None, predecessor=None):
+def landing_html(view, interval=None, error=None, predecessor=None, *, handle_lookup=False):
     """Landing page for the rolling observatory.
 
     view is a labelwatch.recent-overview.v1 envelope (top labelers optional),
@@ -902,7 +906,7 @@ def landing_html(view, interval=None, error=None, predecessor=None):
             body.append('<h2>Most active labelers, last 7 days</h2><table><thead><tr><th>Labeler service</th><th>Events observed</th></tr></thead><tbody>'
                         + ''.join('<tr><td><code>' + _esc(r['labeler_did']) + '</code></td><td>' + _esc(_number(r['count'])) + '</td></tr>'
                                   for r in view['top_labelers_7d']) + '</tbody></table>')
-    body.insert(1, _account_form(interval))
+    body.insert(1, _account_form(interval, handle_lookup=handle_lookup))
     body.append(_exports_panel())
     body.append('<p><a href="/about">How coverage works</a> · <a href="/previous-epoch">About the previous epoch</a></p>')
     return page_html(
@@ -911,7 +915,7 @@ def landing_html(view, interval=None, error=None, predecessor=None):
     )
 
 
-def api_html():
+def api_html(*, handle_lookup=False):
     """Documentation only; adds no data endpoint or publication field."""
     return page_html('Labelwatch API and data', '''
 <p class="nz-eyebrow">For developers</p><h1>Use the observations</h1>
@@ -954,6 +958,7 @@ The account page's download link uses a separate snapshot cursor; export cursors
 HTTP 410 means an expired or unavailable snapshot. A busy store returns HTTP 503 with <code>Retry-After</code>.
 An interrupted or expired export is incomplete; start again or use the narrower intervals returned by the service.</p>
 <p><a href="https://github.com/unpingable/atproto-labelwatch/blob/lane/labelwatch-public-docs-20261012/docs/PUBLIC-API.md">Account and export reference on GitHub</a></p></section>
+''' + _account_form(handle_lookup=handle_lookup) + '''
 <h2>What the data cannot tell you</h2>
 <p>The service retains a fixed rolling 30-day window. It does not reconstruct earlier history, infer missing events,
 or establish current label state. No observations does not mean no labels exist. Provider outages and incomplete coverage
@@ -1007,9 +1012,10 @@ def previous_epoch_html(predecessor=None):
                      'this service or presented as observed by the current epoch.</p></section>' + back)
 
 
-def lookup_refusal_html(reason):
-    return page_html('Account lookup', '<h1>Account lookup</h1><section class="nz-panel"><p>' + _esc(reason) + '</p>'
-                     '<p>Enter the account DID (for example <code>did:plc:…</code>).</p></section>' + _account_form())
+def lookup_html(*, handle_lookup=False, reason=None):
+    refusal = ('<section class="nz-panel"><p>' + _esc(reason) + '</p></section>') if reason else ''
+    return page_html('Account lookup', '<h1>Account lookup</h1>' + refusal
+                     + _account_form(handle_lookup=handle_lookup))
 
 
 REFUSAL_TEXT = {

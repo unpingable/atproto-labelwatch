@@ -5,7 +5,7 @@ Run only on an admitted RecentStore:
   PYTHONPATH=src:. python tools/segmented_qualification/recent_product.py --store PATH
 Routes: / (landing), /labelers, /about, /previous-epoch, /health (operator JSON with source
 DIDs: loopback/operator-only, never routed publicly),
-/lookup (DID or handle -> /account), /account, /exports, /download,
+/lookup (DID or configured handle -> /account), /account, /api, /exports, /download,
 /instruments/social-card-v1.png, /instruments/fonts/<file>. Binds 127.0.0.1 only.
 """
 from __future__ import annotations
@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, urlsplit, urlencode
 
 from labelwatch.labeler_directory import SORTS, directory_html
 from labelwatch.recent_observations import (Limits, RecentObservations, Refused, account_html, timestamp, iso,
-                                            landing_html, about_html, previous_epoch_html, lookup_refusal_html,
+                                            landing_html, about_html, previous_epoch_html, lookup_html,
                                             refusal_html, api_html, busy)
 from labelwatch.social_card import CARD_FILE, RECENT_CARD_PATH
 
@@ -196,6 +196,7 @@ def handler(product, *, resolver=None, status=None):
     from recent_profiles import read_profiles
 
     site = status or SiteStatus(product)
+    handle_lookup = resolver is not None
     seed = set(load_roster(LEGACY_ROSTER)[0])
     configured_seed = os.environ.get("LABELWATCH_RECENT_ROSTER")
     seed_available = True
@@ -259,6 +260,8 @@ def handler(product, *, resolver=None, status=None):
 
         def lookup(self, args):
             """DID or handle -> the unchanged /account route; handles resolve only when enabled."""
+            if not args:
+                return self.respond(200, lookup_html(handle_lookup=handle_lookup), "text/html")
             if set(args) - {"account", "days"} or "account" not in args or args.get("days", "30") not in ("7", "30"):
                 raise Refused("invalid_lookup_request")
             account, days = args["account"].strip(), args.get("days", "30")
@@ -267,15 +270,17 @@ def handler(product, *, resolver=None, status=None):
             if account.startswith("did:"):
                 return self.redirect("/account?" + urlencode({"did": account, "days": days}))
             if not HANDLE.match(account):
-                return self.respond(409, lookup_refusal_html("That is not an account DID or handle."), "text/html")
+                reason = "That is not an account DID or handle." if handle_lookup else "That is not an account DID."
+                return self.respond(409, lookup_html(handle_lookup=handle_lookup, reason=reason), "text/html")
             if resolver is None:
-                return self.respond(409, lookup_refusal_html("Handle lookup is not enabled on this service."), "text/html")
+                return self.respond(409, lookup_html(reason="Handle lookup is not enabled on this service."), "text/html")
             try:
                 did = resolver(account.lstrip("@"))
             except Exception:
                 did = None
             if not isinstance(did, str) or not did.startswith("did:") or len(did) > 512 or any(c in did for c in "/?#\r\n"):
-                return self.respond(409, lookup_refusal_html("That handle could not be resolved to an account DID."), "text/html")
+                return self.respond(409, lookup_html(handle_lookup=handle_lookup,
+                                    reason="That handle could not be resolved to an account DID."), "text/html")
             return self.redirect("/account?" + urlencode({"did": did, "days": days}))
 
         def labelers(self, args):
@@ -303,9 +308,10 @@ def handler(product, *, resolver=None, status=None):
                 except Exception:
                     window = None
                 current = site.read()
-                return landing_html(current["view"], window, current["error"], site.predecessor()), True
+                return landing_html(current["view"], window, current["error"], site.predecessor(),
+                                    handle_lookup=handle_lookup), True
             if path == "/api":
-                return api_html(), True
+                return api_html(handle_lookup=handle_lookup), True
             if path in ("/about", "/previous-epoch"):
                 if path == "/previous-epoch":
                     return previous_epoch_html(site.predecessor()), True
@@ -327,7 +333,8 @@ def handler(product, *, resolver=None, status=None):
                                      action=args.get("action") or None,
                                      target_kind=args.get("target_kind") or None)
                 if path == "/account":
-                    return account_html(product.account(created["cursor"])), True
+                    return account_html(product.account(created["cursor"]), handle_lookup=handle_lookup,
+                                        lookback_days=args.get("days")), True
                 return created, False
             raise Refused("unknown_route")
 
@@ -344,7 +351,7 @@ def handler(product, *, resolver=None, status=None):
                     if args not in ({}, {"full": "1"}):
                         raise Refused("unknown_parameter")
                     code, body = site.health(full=args == {"full": "1"})
-                    self.respond(code, body)
+                    self.respond(code, {**body, "handle_lookup": "enabled" if handle_lookup else "disabled"})
                     return
                 if request.path == RECENT_CARD_PATH and not args:
                     self.respond_bytes(CARD_FILE.read_bytes(), "image/png")

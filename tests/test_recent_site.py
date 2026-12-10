@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parents[1] / 'tools/segmented_qualification'))
 from recent_provider import RecentProvider  # noqa: E402
 from labelwatch.recent_observations import RecentObservations, coverage_statement  # noqa: E402
@@ -146,21 +148,57 @@ def test_unavailable_summary_is_disclosed_not_zero():
     assert status == 503 and json.loads(body)['status'] == 'unavailable'
 
 
+@pytest.mark.parametrize('enabled', [False, True], ids=['disabled', 'enabled'])
+@pytest.mark.parametrize('path', ['/', '/lookup', '/account?did=' + SUBJECT + '&days=7',
+                                  '/account?did=' + SUBJECT + '&days=30', '/api'])
+def test_lookup_form_matches_resolver_on_each_page(store, enabled, path):
+    _, h = site(store, resolver=(lambda _: SUBJECT) if enabled else None)
+    status, headers, body = get(h, path)
+    assert status == 200 and headers['Content-Type'].startswith('text/html')
+    if not enabled:
+        assert b'handle' not in body.lower()
+        assert b'name.bsky.social' not in body
+    start = body.index(b'<form action="/lookup">')
+    end = body.index(b'</form>', start)
+    form = body[start:end]
+    if enabled:
+        assert b'<label>Account DID or handle<input name="account"' in form
+        assert 'placeholder="did:plc:… or name.bsky.social"'.encode() in form
+    else:
+        assert b'<label>Account DID<input name="account"' in form
+        assert 'placeholder="did:plc:…"'.encode() in form
+    assert b'name="days" value="7"' in form and b'name="days" value="30"' in form
+    if path.startswith('/account'):
+        days = path.rsplit('=', 1)[1]
+        assert f'<section class="coverage" data-lookback-days="{days}">'.encode() in body
+
+
+@pytest.mark.parametrize('enabled', [False, True], ids=['disabled', 'enabled'])
+@pytest.mark.parametrize('status_available', [False, True], ids=['no-status', 'status'])
+def test_operator_health_includes_resolver_configuration(store, enabled, status_available):
+    _, h = site(store, status=status_available, resolver=(lambda _: SUBJECT) if enabled else None)
+    for path in ('/health', '/health?full=1'):
+        status, _, body = get(h, path)
+        assert status == (200 if status_available else 503)
+        assert json.loads(body)['handle_lookup'] == ('enabled' if enabled else 'disabled')
+
+
 def test_lookup_routes_dids_and_handles_to_unchanged_account_view(store):
     _, h = site(store)
     status, headers, _ = get(h, '/lookup?account=did%3Aplc%3Aprivatesubject&days=7')
     assert status == 303 and headers['Location'] == '/account?did=did%3Aplc%3Aprivatesubject&days=7'
     status, _, body = get(h, '/lookup?account=someone.bsky.social')
     assert status == 409 and b'Handle lookup is not enabled' in body
+    assert b'<label>Account DID<input name="account"' in body and b'DID or handle' not in body
     status, _, body = get(h, '/lookup?account=not+a+handle')
-    assert status == 409 and b'not an account DID or handle' in body
+    assert status == 409 and b'not an account DID.' in body and b'handle' not in body.lower()
     status, _, _ = get(h, '/lookup?account=did%3Aplc%3Ax&days=45')
     assert status == 409
     _, resolving = site(store, resolver=lambda handle: SUBJECT if handle == 'someone.bsky.social' else None)
     status, headers, _ = get(resolving, '/lookup?account=%40someone.bsky.social&days=30')
     assert status == 303 and headers['Location'] == '/account?did=did%3Aplc%3Aprivatesubject&days=30'
     status, _, body = get(resolving, '/lookup?account=nobody.example')
-    assert status == 409 and b'could not be resolved' in body
+    assert status == 409 and b'could not be resolved' in body and b'DID or handle' in body
     # /account keeps refusing parameters it never accepted.
     status, _, body = get(h, '/account?account=x&did=' + SUBJECT)
     assert status == 409 and json.loads(body)['error'] == 'unknown_parameter'
