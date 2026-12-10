@@ -19,5 +19,7 @@ def test_overview_unit_publishes_held_artifact_instead_of_being_gated():
 def test_product_unit_runs_loopback_site():
     service = parse('labelwatch-recent-product.service')['Service']
     assert '--port 8431' in service['ExecStart'][0] and '--stale-after-seconds 900' in service['ExecStart'][0]
-    assert '--resolve-handles' not in service['ExecStart'][0]
-    assert service['IPAddressDeny'] == ['any'] and service['IPAddressAllow'] == ['localhost']
+    assert '--resolve-handles' in service['ExecStart'][0]
+    assert service['IPAddressDeny'] == [
+        'link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7']
+    assert service['IPAddressAllow'] == ['localhost']
