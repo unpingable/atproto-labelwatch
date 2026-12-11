@@ -1,0 +1,17 @@
+{
+  "query": [
+    [
+      "account",
+      "fixture.example"
+    ],
+    [
+      "days",
+      "7"
+    ],
+    [
+      "days",
+      "30"
+    ]
+  ],
+  "resolver_value": "did:plc:abcdefghijklmnopqrstuvwx"
+}

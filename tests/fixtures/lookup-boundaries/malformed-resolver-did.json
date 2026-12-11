@@ -1,0 +1,13 @@
+{
+  "query": [
+    [
+      "account",
+      "fixture.example"
+    ],
+    [
+      "days",
+      "30"
+    ]
+  ],
+  "resolver_value": "did:plc:fixture123/forbidden"
+}
